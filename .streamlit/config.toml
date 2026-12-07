@@ -1,0 +1,4 @@
+[client]
+# Never show tracebacks or exception details to visitors (they're still logged server-side).
+showErrorDetails = "none"
+toolbarMode = "viewer"
