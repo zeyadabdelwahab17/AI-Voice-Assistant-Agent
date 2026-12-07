@@ -8,6 +8,7 @@ from unittest import mock
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 os.chdir(ROOT)
+sys.stdout.reconfigure(encoding="utf-8")  # test names include Arabic; Windows consoles default to cp1252
 
 # Hermetic: blank settings so .env (and its real key) is never used; "" means "use the default".
 for _name in ("ASSISTANT_MODE", "GROQ_API_KEY", "GROQ_LLM_MODEL", "GROQ_STT_MODEL", "MAX_TURNS",
@@ -62,8 +63,8 @@ check("STT is a Whisper model", config.GROQ_STT_MODEL.startswith("whisper-large-
 # --- memory: last 5 turns ---
 history = [(f"q{i}", f"a{i}") for i in range(8)]
 msgs = llm.build_messages(history, "now")
-check("memory keeps exactly 5 turns (+system +question)", len(msgs) == 1 + 5 * 2 + 1)
-check("memory keeps the most recent turns", msgs[1]["content"] == "q3" and msgs[-2]["content"] == "a7")
+check("memory keeps exactly 5 turns (+system +language rule +question)", len(msgs) == 1 + 5 * 2 + 1 + 1)
+check("memory keeps the most recent turns", msgs[1]["content"] == "q3" and msgs[-3]["content"] == "a7")
 check("question is last", msgs[-1] == {"role": "user", "content": "now"})
 
 # --- system prompt (8d) ---
@@ -235,6 +236,121 @@ with mock.patch.object(config, "groq_key", return_value=None):
     except speech_input.STTError as e:
         check("missing key -> clear message", "GROQ_API_KEY" in str(e))
 
+# --- Whisper language selector + Auto fallback (ar/en only) ---
+import pipeline
+
+
+def fake_whisper(responses):
+    """responses: {language sent (None = auto): verbose_json body}. Records each call's language."""
+    sent = []
+
+    def post(url, headers=None, files=None, data=None, timeout=None, **kw):
+        lang = data.get("language")
+        sent.append(lang)
+        return fake_response(200, responses[lang])
+    return post, sent
+
+
+def wj(text, language, *logprobs):
+    return {"text": text, "language": language, "segments": [{"avg_logprob": p} for p in logprobs]}
+
+
+ICELANDIC_BUG = {  # the real bug: Egyptian Arabic heard as Icelandic
+    None: wj("Í hei ásimið, Stambúl.", "icelandic", -1.4),
+    "ar": wj("ايه هي عاصمة اسطنبول", "arabic", -0.31, -0.35),
+    "en": wj("Hey, he asimid, Istanbul.", "english", -1.1),
+}
+WAV = make_wav(2)
+
+check("lang name normalised: Arabic/English/ar/en",
+      [speech_input.lang_code(x) for x in ("Arabic", "english", "ar", "EN")] == ["ar", "en", "ar", "en"])
+check("lang name normalised: Icelandic stays non-ar/en", speech_input.lang_code("Icelandic") == "icelandic")
+check("lang name normalised: missing -> unknown", speech_input.lang_code(None) == "unknown")
+check("script: Arabic text matches ar", speech_input.script_matches("ايه هي عاصمة", "ar"))
+check("script: Latin text does not match ar", not speech_input.script_matches("Stambul", "ar"))
+check("script: mixed Arabic text does not match en", not speech_input.script_matches("hello مرحبا", "en"))
+
+with mock.patch.object(config, "groq_key", return_value=FAKE_KEY):
+    # Auto, detected ar/en -> single call, no language forced
+    post, sent = fake_whisper({None: wj("What is the capital of Egypt?", "english", -0.2)})
+    with mock.patch("requests.post", side_effect=post):
+        t = speech_input.transcribe_ar_en(WAV, "auto", reserve_call=lambda: check("no retry reserve", False))
+    check("auto + English detected -> 1 call, no retry", sent == [None] and t["language"] == "en" and t["calls"] == 1)
+
+    # Selector forces the language: exactly one call with language=ar / en
+    for code in ("ar", "en"):
+        post, sent = fake_whisper(ICELANDIC_BUG)
+        with mock.patch("requests.post", side_effect=post):
+            t = speech_input.transcribe_ar_en(WAV, code)
+        check(f"selector {code}: one call with language={code}", sent == [code] and t["language"] == code)
+
+    # Auto, Icelandic detected -> retries ar and en, picks Arabic
+    post, sent = fake_whisper(ICELANDIC_BUG)
+    reserved = []
+    with mock.patch("requests.post", side_effect=post):
+        t = speech_input.transcribe_ar_en(WAV, "auto", reserve_call=lambda: reserved.append(1) or True)
+    check("auto + Icelandic -> retries with ar and en", sent == [None, "ar", "en"])
+    check("auto + Icelandic -> picks Arabic transcript", t["language"] == "ar" and t["text"] == "ايه هي عاصمة اسطنبول")
+    check("auto + Icelandic -> each retry reserves a daily slot (2)", len(reserved) == 2 and t["calls"] == 3)
+
+    # Better avg_logprob wins when both scripts match
+    post, sent = fake_whisper({None: wj("x", "icelandic", -2.0),
+                               "ar": wj("ما هو الطقس", "arabic", -0.9),
+                               "en": wj("What is the weather", "english", -0.2)})
+    with mock.patch("requests.post", side_effect=post):
+        t = speech_input.transcribe_ar_en(WAV, "auto")
+    check("fallback: higher avg_logprob wins (en)", t["language"] == "en")
+
+    # Script beats logprob: forced-ar output in Latin letters is rejected
+    post, sent = fake_whisper({None: wj("x", "welsh", -2.0),
+                               "ar": wj("Ma huwa", "arabic", -0.1),
+                               "en": wj("What is it", "english", -0.8)})
+    with mock.patch("requests.post", side_effect=post):
+        t = speech_input.transcribe_ar_en(WAV, "auto")
+    check("fallback: wrong-script candidate rejected even with better logprob", t["language"] == "en")
+
+    # Daily cap reached during retry -> stop, no further Groq calls, limit message
+    post, sent = fake_whisper(ICELANDIC_BUG)
+    with mock.patch("requests.post", side_effect=post):
+        try:
+            speech_input.transcribe_ar_en(WAV, "auto", reserve_call=lambda: False)
+            check("cap during retry raises", False)
+        except speech_input.STTError as e:
+            check("cap during retry -> today's-limit message, no retry call",
+                  str(e) == speech_input.DAILY_LIMIT_MSG and sent == [None])
+
+    # Full turn: Icelandic bug -> Arabic transcript -> LLM told to reply in Arabic only
+    #           = ONE voice turn, but 3 daily-cap slots (turn + 2 retries)
+    counter = limits.DailyCounter()
+    counter.try_acquire(150)  # main.py reserves the turn's slot before calling run_turn
+    llm_calls = []
+
+    def post_all(url, **kw):
+        if url.endswith("/audio/transcriptions"):
+            return post(url, **kw)
+        llm_calls.append(kw["json"])
+        return fake_response(200, {"choices": [{"message": {"content": "عاصمة تركيا هي أنقرة."}}]})
+    post, sent = fake_whisper(ICELANDIC_BUG)
+    with mock.patch("requests.post", side_effect=post_all):
+        heard, answer = pipeline.run_turn(WAV, "auto", [], counter, 150)
+    msgs = llm_calls[0]["messages"]
+    check("turn: answer returned once (one voice turn)", answer == "عاصمة تركيا هي أنقرة." and len(llm_calls) == 1)
+    check("turn: daily cap counted per Groq Whisper call (1 + 2 retries)", counter.count == 3)
+    check("turn: LLM gets the Arabic transcript", msgs[-1] == {"role": "user", "content": "ايه هي عاصمة اسطنبول"})
+    check("turn: LLM told to reply in Arabic only",
+          msgs[-2]["role"] == "system" and "Arabic only" in msgs[-2]["content"] and "Arabic only" in msgs[0]["content"])
+
+    # Selector labels map to Whisper choices
+    check("selector options Auto/العربية/English -> auto/ar/en",
+          pipeline.LANGUAGE_CHOICES == {"Auto": "auto", "العربية": "ar", "English": "en"})
+
+# Reply language is always ar or en
+check("reply lang: transcript language wins", llm.reply_language("hello", "ar") == "ar")
+check("reply lang: unknown language -> from script (ar)", llm.reply_language("مرحبا", "icelandic") == "ar")
+check("reply lang: unknown language -> from script (en)", llm.reply_language("Í hei ásimið", None) == "en")
+check("system prompt: Arabic or English only", "ONLY in Arabic or English" in llm.SYSTEM_PROMPT)
+check("English turn: LLM told English only", "English only" in llm.build_messages([], "hi", lang="en")[-2]["content"])
+
 # --- Vosk path ---
 with mock.patch.object(config, "VOSK_MODEL_PATH", "no/such/model"):
     speech_input._vosk_model = None
@@ -257,6 +373,9 @@ try:
         at = AppTest.from_file(os.path.join(ROOT, "main.py"), default_timeout=30).run()
         check("demo UI renders without exception", not at.exception)
         check("demo UI shows turns counter", any("10 of 10 voice turns left" in c.value for c in at.caption))
+        check("demo UI: language selector Auto/العربية/English, default Auto",
+              len(at.radio) == 1 and list(at.radio[0].options) == ["Auto", "العربية", "English"]
+              and at.radio[0].value == "Auto")
 
         at.session_state["turns_used"] = 10
         at.run()

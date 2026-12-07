@@ -5,11 +5,15 @@ Vosk and sounddevice are imported lazily so the demo never needs them.
 import io
 import json
 import os
+import re
 import wave
 
 import requests
 
 import config
+
+
+DAILY_LIMIT_MSG = "The demo has reached today's limit. Please try again tomorrow."
 
 
 class STTError(Exception):
@@ -81,24 +85,57 @@ def wav_duration(audio_bytes):
         return None
 
 
-def transcribe_groq(audio_bytes, filename="audio.wav"):
-    """Returns the transcript. Language is auto-detected (Arabic or English)."""
-    return transcribe_groq_detailed(audio_bytes, filename)[0]
+# Whisper's verbose_json reports the language as a name ("arabic") or a code ("ar").
+_LANG_CODES = {"arabic": "ar", "ar": "ar", "english": "en", "en": "en"}
+_ARABIC_CHARS = re.compile(r"[؀-ۿ]")
+_LATIN_CHARS = re.compile(r"[A-Za-z]")
 
 
-def transcribe_groq_detailed(audio_bytes, filename="audio.wav"):
-    """Returns (transcript, detected_language) from Groq Whisper."""
+def lang_code(name):
+    """'Arabic'/'ar' -> 'ar', 'English'/'en' -> 'en', anything else -> lowercased name or 'unknown'."""
+    n = (name or "").strip().lower()
+    return _LANG_CODES.get(n, n or "unknown")
+
+
+def script_matches(text, code):
+    """True when the transcript is written in the script of `code` (ar: Arabic letters; en: Latin, no Arabic)."""
+    if code == "ar":
+        return bool(_ARABIC_CHARS.search(text or ""))
+    if code == "en":
+        return bool(_LATIN_CHARS.search(text or "")) and not _ARABIC_CHARS.search(text or "")
+    return False
+
+
+def transcribe_groq(audio_bytes, filename="audio.wav", language=None):
+    """Returns the transcript text only."""
+    return transcribe_whisper(audio_bytes, filename, language)["text"]
+
+
+def transcribe_groq_detailed(audio_bytes, filename="audio.wav", language=None):
+    """Returns (transcript, language_code) from Groq Whisper."""
+    t = transcribe_whisper(audio_bytes, filename, language)
+    return t["text"], t["language"]
+
+
+def transcribe_whisper(audio_bytes, filename="audio.wav", language=None):
+    """One Groq Whisper call. language: None (auto-detect), "ar" or "en".
+
+    Returns {"text", "language" (code), "avg_logprob" (mean over segments; higher = more confident)}.
+    """
     key = config.groq_key()
     if not key:
         raise STTError("GROQ_API_KEY is not set (add it to Streamlit secrets or .env).")
     if not audio_bytes or len(audio_bytes) > config.MAX_AUDIO_BYTES:
         raise STTError("That recording is empty or too large. Please record a shorter question.")
+    data = {"model": config.GROQ_STT_MODEL, "response_format": "verbose_json", "temperature": "0"}
+    if language:
+        data["language"] = language
     try:
         r = requests.post(
             f"{config.GROQ_BASE_URL}/audio/transcriptions",
             headers={"Authorization": f"Bearer {key}"},
             files={"file": (filename, audio_bytes)},
-            data={"model": config.GROQ_STT_MODEL, "response_format": "verbose_json", "temperature": "0"},
+            data=data,
             timeout=config.REQUEST_TIMEOUT,
         )
     except requests.exceptions.RequestException:
@@ -111,4 +148,50 @@ def transcribe_groq_detailed(audio_bytes, filename="audio.wav"):
         body = r.json()
     except ValueError:
         raise STTError("Speech recognition failed. Please record again.")
-    return (body.get("text") or "").strip(), body.get("language") or "unknown"
+    probs = [seg.get("avg_logprob") for seg in body.get("segments") or []
+             if isinstance(seg, dict) and isinstance(seg.get("avg_logprob"), (int, float))]
+    return {
+        "text": (body.get("text") or "").strip(),
+        # a forced language is what Whisper used; otherwise trust its detection
+        "language": language or lang_code(body.get("language")),
+        "avg_logprob": sum(probs) / len(probs) if probs else float("-inf"),
+    }
+
+
+def pick_better(candidates):
+    """Choose between forced-language transcripts: script must match the language, then highest avg_logprob."""
+    usable = [c for c in candidates if c["text"]]
+    if not usable:
+        return None
+    matching = [c for c in usable if script_matches(c["text"], c["language"])]
+    return max(matching or usable, key=lambda c: c["avg_logprob"])
+
+
+def transcribe_ar_en(audio_bytes, choice="auto", reserve_call=None, filename="audio.wav"):
+    """Transcribe so the result is always Arabic or English.
+
+    choice: "ar" / "en" force that language (one call). "auto": detect; if Whisper detects anything
+    other than ar/en (e.g. Egyptian Arabic heard as Icelandic), re-transcribe forced to "ar" and to
+    "en" and keep the better one.
+    reserve_call: called before each EXTRA (retry) Groq call; must return False when the global daily
+    cap is reached. The first call is covered by the turn the caller already reserved.
+    Returns {"text", "language" ("ar"|"en"), "avg_logprob", "calls": number of Groq Whisper calls}.
+    """
+    if choice in ("ar", "en"):
+        result = transcribe_whisper(audio_bytes, filename, language=choice)
+        return dict(result, calls=1)
+
+    first = transcribe_whisper(audio_bytes, filename)
+    if first["language"] in ("ar", "en"):
+        return dict(first, calls=1)
+
+    candidates, calls = [], 1
+    for code in ("ar", "en"):
+        if reserve_call is not None and not reserve_call():
+            raise STTError(DAILY_LIMIT_MSG)
+        candidates.append(transcribe_whisper(audio_bytes, filename, language=code))
+        calls += 1
+    best = pick_better(candidates)
+    if best is None:
+        return {"text": "", "language": "ar", "avg_logprob": float("-inf"), "calls": calls}
+    return dict(best, calls=calls)
