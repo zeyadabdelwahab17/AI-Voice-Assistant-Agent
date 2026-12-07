@@ -1,38 +1,45 @@
+"""SQLite conversation log + memory. Local mode only (Streamlit Cloud disks are not persistent)."""
 import sqlite3
 
-conn = sqlite3.connect("conversations.db", check_same_thread=False)
-cursor = conn.cursor()
+DB_PATH = "conversations.db"
+_conn = None
 
-cursor.execute("""
-CREATE TABLE IF NOT EXISTS conversations (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    question TEXT NOT NULL,
-    response TEXT,
-    status TEXT NOT NULL,         -- 'success', 'error', 'timeout'
-    response_time_ms INTEGER,
-    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-)
-""")
-conn.commit()
+
+def _db():
+    global _conn
+    if _conn is None:
+        _conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+        _conn.execute("""
+        CREATE TABLE IF NOT EXISTS conversations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            question TEXT NOT NULL,
+            response TEXT,
+            status TEXT NOT NULL,         -- 'success', 'error', 'timeout'
+            response_time_ms INTEGER,
+            timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+        )""")
+        _conn.commit()
+    return _conn
+
 
 def save_conversation(question, response, status, response_time_ms):
     try:
-        cursor.execute(
+        conn = _db()
+        conn.execute(
             "INSERT INTO conversations (question, response, status, response_time_ms) VALUES (?, ?, ?, ?)",
-            (question, response, status, response_time_ms)
+            (question, response, status, response_time_ms),
         )
         conn.commit()
         return True
-    except Exception as e:
-        print(f"Database error: {e}")
+    except sqlite3.Error:
         return False
-    
-#pull last N messages (for the memory)
+
+
 def get_recent_conversation(limit=5):
-    cursor.execute(
-        "SELECT question, response FROM conversations ORDER BY id DESC LIMIT ?",
-        (limit,)
-    )
-    rows = cursor.fetchall()
-    rows.reverse()  # So they appear in the correct order
+    """Last `limit` successful (question, response) pairs, oldest first."""
+    rows = _db().execute(
+        "SELECT question, response FROM conversations WHERE status = 'success' ORDER BY id DESC LIMIT ?",
+        (limit,),
+    ).fetchall()
+    rows.reverse()
     return rows
