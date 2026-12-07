@@ -2,3 +2,11 @@
 # Never show tracebacks or exception details to visitors (they're still logged server-side).
 showErrorDetails = "none"
 toolbarMode = "viewer"
+
+[theme]
+# "Studio" dark theme, one accent colour (electric violet)
+base = "dark"
+primaryColor = "#7C5CFF"
+backgroundColor = "#0E0F13"
+secondaryBackgroundColor = "#17181F"
+textColor = "#E8E8EE"

@@ -332,7 +332,7 @@ with mock.patch.object(config, "groq_key", return_value=FAKE_KEY):
         return fake_response(200, {"choices": [{"message": {"content": "عاصمة تركيا هي أنقرة."}}]})
     post, sent = fake_whisper(ICELANDIC_BUG)
     with mock.patch("requests.post", side_effect=post_all):
-        heard, answer = pipeline.run_turn(WAV, "auto", [], counter, 150)
+        heard, answer, _ = pipeline.run_turn(WAV, "auto", [], counter, 150)
     msgs = llm_calls[0]["messages"]
     check("turn: answer returned once (one voice turn)", answer == "عاصمة تركيا هي أنقرة." and len(llm_calls) == 1)
     check("turn: daily cap counted per Groq Whisper call (1 + 2 retries)", counter.count == 3)
@@ -364,39 +364,168 @@ reqs = open("requirements.txt", encoding="utf-8").read().lower()
 check("requirements.txt has no sqlite3/torch/transformers/vosk",
       not any(p in reqs for p in ("sqlite3", "torch", "transformers", "vosk", "pyttsx3")))
 
+# --- text-turn sanitizing + voice speed ---
+check("clean: whitespace collapsed", limits.clean_text("  hello \n\t world  ") == ("hello world", None))
+check("clean: bidi override / zero-width removed",
+      limits.clean_text("abc‮dcba​⁦x") == ("abcdcbax", None))
+check("clean: empty -> error", limits.clean_text("   ")[0] is None)
+check("clean: 300 chars OK, 301 rejected",
+      limits.clean_text("a" * 300)[0] == "a" * 300 and "too long" in limits.clean_text("a" * 301)[1])
+check("voice speed clamped/validated",
+      [speech_output.clamp_rate(x) for x in (1.3, 0.8, 0.1, 9, "x", None, float("nan"))] == [1.3, 0.8, 0.5, 2.0, 1.0, 1.0, 1.0])
+check("voice speed passed to the widget as a number", '"rate": 1.2' in speech_output.browser_tts_html("hi", rate=1.2))
+
+# --- static HTML only: AST check of main.py ---
+import ast
+tree = ast.parse(open(os.path.join(ROOT, "main.py"), encoding="utf-8").read())
+unsafe_args, frame_args = [], []
+for node in ast.walk(tree):
+    if not isinstance(node, ast.Call):
+        continue
+    if any(k.arg == "unsafe_allow_html" and not (isinstance(k.value, ast.Constant) and k.value.value is False)
+           for k in node.keywords):
+        unsafe_args.append(node.args[0] if node.args else None)
+    f = node.func
+    name = f.attr if isinstance(f, ast.Attribute) else getattr(f, "id", "")
+    if name == "html" and isinstance(f, ast.Attribute) and getattr(f.value, "id", "") in ("st", "components"):
+        frame_args.append(("html", node.args[0] if node.args else None))
+    if name == "iframe":
+        frame_args.append(("iframe", node.args[0] if node.args else None))
+is_ui_const = lambda a: isinstance(a, ast.Attribute) and getattr(a.value, "id", "") == "ui" and a.attr.isupper()
+is_tts_call = lambda a: isinstance(a, ast.Call) and getattr(a.func, "id", "") == "browser_tts_html"
+check("static HTML: every unsafe_allow_html arg is a ui_static CONSTANT",
+      unsafe_args and all(is_ui_const(a) for a in unsafe_args))
+check("static HTML: iframe/html only render the encoded speech widget",
+      frame_args and all(is_tts_call(a) for _, a in frame_args))
+import ui_static
+check("static HTML: ui_static constants have no format placeholders",
+      all("{}" not in v and "%s" not in v for k, v in vars(ui_static).items() if k.isupper() and isinstance(v, str)))
+
 # --- UI (Streamlit AppTest) ---
 try:
+    import streamlit as st
     from streamlit.testing.v1 import AppTest
 
-    with mock.patch.dict(os.environ, {"ASSISTANT_MODE": "demo"}):
+    MAIN = os.path.join(ROOT, "main.py")
+
+    def new_app():
+        st.cache_resource.clear()  # fresh global daily counter
+        return AppTest.from_file(MAIN, default_timeout=30)
+
+    def fake_groq(reply="Fine."):
+        calls = []
+
+        def post(url, **kw):
+            calls.append(url)
+            if url.endswith("/chat/completions"):
+                return fake_response(200, {"choices": [{"message": {"content": reply}}]})
+            raise AssertionError("unexpected Groq call: " + url)
+        return post, calls
+
+    def unsafe_markdown(app):
+        return [m.value for m in app.markdown if getattr(m.proto, "allow_html", False)]
+
+    with mock.patch.dict(os.environ, {"ASSISTANT_MODE": "demo"}), \
+         mock.patch.object(config, "groq_key", return_value=FAKE_KEY):
         config.MODE = "demo"
-        at = AppTest.from_file(os.path.join(ROOT, "main.py"), default_timeout=30).run()
+
+        at = new_app().run()
         check("demo UI renders without exception", not at.exception)
-        check("demo UI shows turns counter", any("10 of 10 voice turns left" in c.value for c in at.caption))
-        check("demo UI: language selector Auto/العربية/English, default Auto",
-              len(at.radio) == 1 and list(at.radio[0].options) == ["Auto", "العربية", "English"]
-              and at.radio[0].value == "Auto")
+        check("demo UI shows turns counter", any("10 of 10 turns left" in c.value for c in at.caption))
+        check("demo UI: language pills Auto/العربية/English, default Auto",
+              len(at.segmented_control) == 1
+              and list(at.segmented_control[0].options) == ["Auto", "العربية", "English"]
+              and at.segmented_control[0].value == "Auto")
+        check("demo UI: 4 example chips (2 Arabic, 2 English)",
+              [at.button(key=f"ex_{i}").label for i in range(4)] == ui_static.EXAMPLES
+              and sum(llm.is_arabic(x) for x in ui_static.EXAMPLES) == 2)
+        check("demo UI: typed input label", at.text_input[0].label == "Or type your question / أو اكتب سؤالك")
+        check("demo UI: sidebar progress, auto-play on, speed 1.0",
+              len(at.sidebar.get("progress")) == 1 and at.toggle[0].value is True and at.slider[0].value == 1.0
+              and (at.slider[0].min, at.slider[0].max) == (0.8, 1.3))
+        check("demo UI: header + footer", any("Voice Assistant Agent" in v for v in unsafe_markdown(at))
+              and any("Built by Zeyad Abdelwahab" in v for v in unsafe_markdown(at)))
 
-        at.session_state["turns_used"] = 10
+        # Chip click = text turn: no Whisper, counts as a session turn and a daily-cap slot
+        post, calls = fake_groq("عاصمة اليابان هي طوكيو.")
+        with mock.patch("requests.post", side_effect=post), mock.patch.object(config, "MAX_DAILY_TURNS", 1):
+            at = new_app().run()
+            at.button(key="ex_0").click().run()
+            h = at.session_state["history"]
+            check("chip: one text turn, no Whisper call", len(h) == 1 and calls == [calls[0]]
+                  and calls[0].endswith("/chat/completions") and not at.exception)
+            check("chip: uses a session turn", at.session_state["turns_used"] == 1)
+            check("chip: stored as typed, Arabic", h[0]["stt_ms"] is None and h[0]["lang"] == "ar")
+            check("chip: reply caption shows AR + typed", any("AR" in c.value and "typed" in c.value for c in at.caption))
+            check("chip: uses the global daily cap (limit 1 -> now closed)",
+                  any(i.value == speech_input.DAILY_LIMIT_MSG for i in at.info)
+                  and not any(b.key and b.key.startswith("ex_") for b in at.button))
+
+        # Typed question: sanitized, counted
+        post, calls = fake_groq("Hello!")
+        with mock.patch("requests.post", side_effect=post):
+            at = new_app().run()
+            at.text_input[0].input("  hello ‮  world ")
+            at.button(key="FormSubmitter:typed-Send").click().run()
+            h = at.session_state["history"]
+            check("typed: sanitized question stored", len(h) == 1 and h[0]["q"] == "hello world")
+            check("typed: counts a session turn, English tag", at.session_state["turns_used"] == 1 and h[0]["lang"] == "en")
+
+        # Too long / empty typed question: refused, nothing counted, no Groq call
+        post, calls = fake_groq()
+        with mock.patch("requests.post", side_effect=post):
+            at = new_app().run()
+            at.text_input[0].input("x" * (config.MAX_TEXT_CHARS + 1))
+            at.button(key="FormSubmitter:typed-Send").click().run()
+            check("typed: >300 chars refused, no call, no turn",
+                  not calls and at.session_state["turns_used"] == 0
+                  and any(("too long" in w.value or "type a question" in w.value) for w in at.warning))
+            # (Streamlit drops a value over max_chars itself; limits.clean_text is the second check, tested above)
+            at.button(key="FormSubmitter:typed-Send").click().run()
+            check("typed: empty refused, no call", not calls and at.session_state["turns_used"] == 0)
+
+        # Session limit: the 10th turn closes chips, text box and recorder
+        post, calls = fake_groq()
+        with mock.patch("requests.post", side_effect=post):
+            at = new_app()
+            at.session_state["turns_used"] = 9
+            at.run()
+            at.button(key="ex_2").click().run()
+            check("limit: 10th turn allowed", at.session_state["turns_used"] == 10 and len(calls) == 1)
+            check("limit: then chips, text box and recorder are gone",
+                  any("used all 10" in i.value for i in at.info) and not at.text_input
+                  and not any(b.key and b.key.startswith("ex_") for b in at.button) and not at.segmented_control)
+
+        # New conversation clears chat + memory but NOT the turn counter
+        at = new_app()
+        at.session_state["history"] = [{"q": "a", "a": "b", "lang": "en", "stt_ms": 5, "llm_ms": 6}] * 2
+        at.session_state["turns_used"] = 2
         at.run()
-        check("demo UI blocks after 10 turns", any("used all 10" in i.value for i in at.info))
+        at.button(key="new_conv").click().run()
+        check("new conversation: chat cleared, counter kept",
+              at.session_state["history"] == [] and at.session_state["turns_used"] == 2
+              and any("8 of 10 turns left" in c.value for c in at.caption))
 
-        # Global daily cap reached: message shown, recorder hidden, no Groq call possible.
-        at2 = AppTest.from_file(os.path.join(ROOT, "main.py"), default_timeout=30)
+        # Global daily cap reached: message shown, no inputs, no Groq call possible.
         with mock.patch.object(config, "MAX_DAILY_TURNS", 0), \
              mock.patch("requests.post", side_effect=AssertionError("Groq called")) as post:
-            at2.run()
+            at2 = new_app().run()
             check("daily cap: shows today's-limit message",
                   any("The demo has reached today's limit. Please try again tomorrow." == i.value for i in at2.info))
-            check("daily cap: no recorder, no Groq call", post.call_count == 0 and not at2.exception
-                  and not any("voice turns left" in c.value for c in at2.caption))
+            check("daily cap: no recorder/chips/text box, no Groq call", post.call_count == 0 and not at2.exception
+                  and not at2.text_input and not at2.segmented_control)
 
-        # Chat history renders model text literally (no Markdown links/images/HTML).
-        at3 = AppTest.from_file(os.path.join(ROOT, "main.py"), default_timeout=30)
-        at3.session_state["history"] = [("q", "![x](http://evil/x.png) <img src=x onerror=alert(1)> $x$")]
+        # User/model text never reaches unsafe HTML; shown literally in bubbles
+        evil_q = "<img src=x onerror=alert(1)> </script><script>alert(2)</script>"
+        evil_a = "![x](http://evil/x.png) <img src=x onerror=alert(3)> $x$ <style>*{display:none}</style>"
+        at3 = new_app()
+        at3.session_state["history"] = [{"q": evil_q, "a": evil_a, "lang": "en", "stt_ms": 1, "llm_ms": 2}]
         at3.run()
         md = [m.value for m in at3.markdown]
-        check("history: Markdown image/HTML/LaTeX escaped", any("\\!\\[x\\]" in v and "\\<img" in v and "\\$x\\$" in v for v in md))
+        check("history: Markdown image/HTML/LaTeX escaped",
+              any("\\!\\[x\\]" in v and "\\<img" in v and "\\$x\\$" in v for v in md))
+        check("history: no user/model text in any unsafe_allow_html element",
+              not any(x in v for v in unsafe_markdown(at3) for x in ("onerror", "alert(", "evil", "display:none")))
         config.MODE = "local"
 except ImportError:
     print("SKIP AppTest (streamlit not installed)")

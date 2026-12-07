@@ -1,6 +1,8 @@
 """Demo limits shared across sessions, and server-side audio checks."""
 import datetime
+import re
 import threading
+import unicodedata
 
 import config
 from speech_input import wav_duration
@@ -64,3 +66,20 @@ def validate_audio(data, max_bytes=None, max_seconds=None):
     if seconds < 0.5:
         return "That recording was too short. Please try again."
     return None
+
+
+# Bidi overrides/isolates and zero-width characters can spoof how text is displayed.
+_INVISIBLE = re.compile("[​-‏‪-‮⁦-⁩﻿]")
+
+
+def clean_text(text, max_chars=None):
+    """Sanitize a typed question. Returns (clean_text, None) or (None, user-safe error message)."""
+    max_chars = max_chars or config.MAX_TEXT_CHARS
+    text = _INVISIBLE.sub("", str(text or ""))
+    text = "".join(" " if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") else ch for ch in text)
+    text = " ".join(text.split())
+    if not text:
+        return None, "Please type a question first."
+    if len(text) > max_chars:
+        return None, f"That question is too long (max {max_chars} characters)."
+    return text, None

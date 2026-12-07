@@ -33,7 +33,7 @@ st.session_state (last 5 turns) ────────────────
                          Browser speechSynthesis (ar-EG → ar-*, en-US → en-*) ◄──────────────┘
 ```
 
-Files: `main.py` (UI, picks the mode) · `config.py` (settings) · `limits.py` (daily cap, audio checks) · `llm.py` (prompt, memory, Ollama/Groq) · `speech_input.py` (Vosk, Whisper) · `speech_output.py` (pyttsx3, browser TTS) · `database.py` (SQLite, local only).
+Files: `main.py` (UI, picks the mode) · `ui_static.py` (static CSS/HTML of the "Studio" page) · `pipeline.py` (voice and typed turns) · `config.py` (settings) · `limits.py` (daily cap, audio and text checks) · `llm.py` (prompt, memory, Ollama/Groq) · `speech_input.py` (Vosk, Whisper) · `speech_output.py` (pyttsx3, browser TTS) · `database.py` (SQLite, local only).
 
 ---
 
@@ -83,6 +83,7 @@ streamlit run main.py
 | `MAX_RECORD_SECONDS` | no | `30` |
 | `MAX_DAILY_TURNS` | no | `150` (all visitors together) |
 | `MAX_AUDIO_MB` | no | `2` |
+| `MAX_TEXT_CHARS` | no | `300` (typed questions) |
 | `OLLAMA_URL`, `OLLAMA_MODEL`, `VOSK_MODEL_PATH` | local only | `http://localhost:11434`, `mistral`, `vosk-model-small-en-us-0.15` |
 
 🔑 Keys go only in Streamlit secrets or a local `.env`. Both are gitignored, so never commit them.
@@ -91,7 +92,7 @@ streamlit run main.py
 
 ## Limitations
 
-- **Demo limits:** 10 voice turns per browser session, 30 seconds and 2 MB per recording (checked on the server), and 150 turns per day for all visitors together. The daily counter is in memory: it resets at midnight UTC and whenever the app restarts. Failed requests don't count.
+- **Demo limits:** 10 turns per browser session (voice, typed or example questions; "New conversation" clears the chat but not the count), 30 seconds and 2 MB per recording (checked on the server), and 150 turns per day for all visitors together. The daily counter is in memory: it resets at midnight UTC and whenever the app restarts. Failed requests don't count.
 - **Speech recognition of Egyptian dialect** isn't perfect: in testing, Whisper heard "وإيه" as "وإيط", and the assistant sometimes then answered about Italy instead of the topic in memory.
 - **Groq free tier** is rate-limited and shared by all demo visitors; when busy, the app asks you to wait a minute.
 - **Memory is short:** the last 5 turns only. In the demo, it is lost when you reload the page (SQLite isn't used on Streamlit Cloud because its disk isn't persistent).
@@ -108,4 +109,10 @@ python scripts/voice_test.py     # live: 4 voice questions in one conversation (
 
 ## 📸 Screenshots
 
-<img width="1901" height="353" alt="image" src="https://github.com/user-attachments/assets/5aaaa0ad-9f8d-4ae2-b91a-7aba9d0cbeb0" />
+Demo mode ("Studio" dark theme). Desktop:
+
+<img src="docs/screenshots/desktop-conversation.png" alt="Demo page on desktop with an Arabic and an English turn" width="760">
+
+Mobile (390 px) and its sidebar:
+
+<img src="docs/screenshots/mobile-conversation.png" alt="Demo page on a 390 px phone screen" width="300"> <img src="docs/screenshots/mobile-sidebar.png" alt="Sidebar on mobile: how it works, turns left, settings" width="300">

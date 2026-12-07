@@ -43,6 +43,7 @@ MAX_TURNS = int(get("MAX_TURNS", "10"))
 MAX_RECORD_SECONDS = float(get("MAX_RECORD_SECONDS", "30"))
 MAX_DAILY_TURNS = int(get("MAX_DAILY_TURNS", "150"))       # shared by ALL sessions (in-memory)
 MAX_AUDIO_BYTES = int(float(get("MAX_AUDIO_MB", "2")) * 1024 * 1024)
+MAX_TEXT_CHARS = int(get("MAX_TEXT_CHARS", "300"))           # typed / example-chip questions
 REQUEST_TIMEOUT = 30
 
 
