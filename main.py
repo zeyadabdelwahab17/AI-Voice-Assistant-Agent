@@ -44,8 +44,27 @@ def run_local():
             st.warning("⚠️ Failed to log this conversation.")
 
 
+MD_SPECIAL = set("\\`*_{}[]()#+-.!|<>~$:")
+DAILY_LIMIT_MSG = "The demo has reached today's limit. Please try again tomorrow."
+GENERIC_ERROR = "Something went wrong. Please try again."
+
+
+def plain(text):
+    """Escape Markdown so model/transcript text is shown literally (no links, images, HTML, LaTeX)."""
+    return "".join("\\" + c if c in MD_SPECIAL else c for c in str(text))
+
+
+@st.cache_resource
+def daily_counter():
+    """One counter shared by every session of this app process."""
+    from limits import DailyCounter
+
+    return DailyCounter()
+
+
 def run_demo():
-    from speech_input import transcribe_groq, wav_duration
+    from limits import validate_audio
+    from speech_input import transcribe_groq
     from speech_output import browser_tts_html
 
     ss = st.session_state
@@ -54,6 +73,7 @@ def run_demo():
     ss.setdefault("rec_n", 0)        # bump to reset the recorder widget
     ss.setdefault("notice", None)
     ss.setdefault("speak_now", False)
+    counter = daily_counter()
 
     st.caption(
         f"Demo · Groq Whisper + {config.GROQ_LLM_MODEL} · voice by your browser · "
@@ -62,26 +82,35 @@ def run_demo():
 
     for q, a in ss.history:
         with st.chat_message("user"):
-            st.write(q)
+            st.markdown(plain(q))
         with st.chat_message("assistant"):
-            st.write(a)
+            st.markdown(plain(a))
 
     if ss.history:
-        components.html(browser_tts_html(ss.history[-1][1], autoplay=ss.speak_now), height=50)
+        # Fixed HTML; every model-derived value inside is JSON-encoded (see speech_output).
+        widget = browser_tts_html(ss.history[-1][1], autoplay=ss.speak_now)
+        if hasattr(st, "iframe"):
+            st.iframe(widget, height=50)
+        else:  # older Streamlit
+            components.html(widget, height=50)
         ss.speak_now = False
 
     if ss.notice:
         st.warning(ss.notice)
         ss.notice = None
 
+    if counter.reached(config.MAX_DAILY_TURNS):
+        st.info(DAILY_LIMIT_MSG)
+        return
+
     left = config.MAX_TURNS - ss.turns_used
     if left <= 0:
         st.info(f"You've used all {config.MAX_TURNS} voice turns for this session. "
-                "Reload the page later to start over, or run the app locally for unlimited use.")
+                "Run the app locally for unlimited use.")
         return
 
     st.caption(f"{left} of {config.MAX_TURNS} voice turns left · max {int(config.MAX_RECORD_SECONDS)} s per recording")
-    audio = st.audio_input("Record your question (English or Arabic)", key=f"rec_{ss.rec_n}")
+    audio = st.audio_input("Record your question (English or Arabic)", sample_rate=16000, key=f"rec_{ss.rec_n}")
     if audio is None:
         return
 
@@ -91,21 +120,29 @@ def run_demo():
         st.rerun()
 
     data = audio.getvalue()
-    seconds = wav_duration(data)
-    if seconds is not None and seconds > config.MAX_RECORD_SECONDS:
-        reset(f"That recording is {seconds:.0f} s. Please keep it under {int(config.MAX_RECORD_SECONDS)} s.")
-    if seconds is not None and seconds < 0.5:
-        reset("That recording was too short. Please try again.")
+    problem = validate_audio(data)          # size + duration, checked here on the server
+    if problem:
+        reset(problem)
+    if not counter.try_acquire(config.MAX_DAILY_TURNS):
+        reset(DAILY_LIMIT_MSG)              # no Groq call
 
+    question = answer = error = None
     try:
         with st.spinner("Transcribing..."):
             question = transcribe_groq(data)
-        if not question:
-            reset("I couldn't hear any words. Please try again.")
-        with st.spinner("Thinking..."):
-            answer, _, _ = get_llm_response(question, ss.history, mode="demo")
+        if question:
+            with st.spinner("Thinking..."):
+                answer, _, _ = get_llm_response(question, ss.history, mode="demo")
     except (STTError, LLMError) as e:
-        reset(str(e))  # failed calls don't count as a turn
+        error = str(e)                      # fixed, user-safe messages
+    except Exception:
+        error = GENERIC_ERROR               # never show raw exception text
+
+    if error:
+        counter.release()                   # failed calls don't count
+        reset(error)
+    if not question:
+        reset("I couldn't hear any words. Please try again.")
 
     ss.history.append((question, answer))
     ss.history = ss.history[-config.MAX_TURNS:]

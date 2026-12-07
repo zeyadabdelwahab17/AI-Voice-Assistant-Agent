@@ -83,15 +83,22 @@ def wav_duration(audio_bytes):
 
 def transcribe_groq(audio_bytes, filename="audio.wav"):
     """Returns the transcript. Language is auto-detected (Arabic or English)."""
+    return transcribe_groq_detailed(audio_bytes, filename)[0]
+
+
+def transcribe_groq_detailed(audio_bytes, filename="audio.wav"):
+    """Returns (transcript, detected_language) from Groq Whisper."""
     key = config.groq_key()
     if not key:
         raise STTError("GROQ_API_KEY is not set (add it to Streamlit secrets or .env).")
+    if not audio_bytes or len(audio_bytes) > config.MAX_AUDIO_BYTES:
+        raise STTError("That recording is empty or too large. Please record a shorter question.")
     try:
         r = requests.post(
             f"{config.GROQ_BASE_URL}/audio/transcriptions",
             headers={"Authorization": f"Bearer {key}"},
             files={"file": (filename, audio_bytes)},
-            data={"model": config.GROQ_STT_MODEL, "response_format": "json", "temperature": "0"},
+            data={"model": config.GROQ_STT_MODEL, "response_format": "verbose_json", "temperature": "0"},
             timeout=config.REQUEST_TIMEOUT,
         )
     except requests.exceptions.RequestException:
@@ -100,4 +107,8 @@ def transcribe_groq(audio_bytes, filename="audio.wav"):
         raise STTError("The free demo is busy (rate limit). Please wait a minute and try again.")
     if not r.ok:
         raise STTError("Speech recognition failed. Please record again.")
-    return (r.json().get("text") or "").strip()
+    try:
+        body = r.json()
+    except ValueError:
+        raise STTError("Speech recognition failed. Please record again.")
+    return (body.get("text") or "").strip(), body.get("language") or "unknown"
