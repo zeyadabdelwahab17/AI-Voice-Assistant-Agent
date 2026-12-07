@@ -1,39 +1,109 @@
-import requests
+"""LLM calls for both modes. Errors become a fixed friendly message, never raw output."""
+import re
 import time
-from database import get_recent_conversation
+
+import requests
+
+import config
+
+SYSTEM_PROMPT = (
+    "You are a friendly voice assistant. Your answers are read aloud, so keep them short "
+    "(1-3 sentences), plain text, no markdown, no lists, no emojis. "
+    "Always reply in the same language the user spoke: Arabic question -> Arabic answer, "
+    "English question -> English answer. Use the earlier conversation to resolve follow-ups "
+    "like 'it', 'that' or 'what about...'."
+)
+
+ARABIC_RE = re.compile(r"[؀-ۿ]")
 
 
-def get_llm_response(prompt):
+class LLMError(Exception):
+    """Raised with a message that is safe to show to the user."""
+
+
+def is_arabic(text):
+    return bool(ARABIC_RE.search(text or ""))
+
+
+def friendly(en, ar, question=""):
+    return ar if is_arabic(question) else en
+
+
+def build_messages(history, question, turns=config.MEMORY_TURNS):
+    """history: list of (question, answer) pairs, oldest first. Keeps only the last `turns`."""
+    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    for q, a in list(history)[-turns:] if turns else []:
+        messages.append({"role": "user", "content": q})
+        messages.append({"role": "assistant", "content": a})
+    messages.append({"role": "user", "content": question})
+    return messages
+
+
+def chat_ollama(messages):
+    url = f"{config.OLLAMA_URL}/api/chat"
     try:
-        start_time = time.time()
-
-        # Load recent Q&A
-        past = get_recent_conversation(limit=5)
-        messages = [{"role": "system", "content": "You are a helpful assistant with short memory. Try to recall past answers if possible."}]
-        for q, r in past:
-            messages.append({"role": "user", "content": q})
-            messages.append({"role": "assistant", "content": r})
-
-        # Add current prompt
-        messages.append({"role": "user", "content": prompt})
-
-        response = requests.post(
-            "http://localhost:11434/api/chat",
-            json={
-                "model": "mistral",
-                "messages": messages,
-                "stream": False
-            },
-            timeout=30
+        r = requests.post(
+            url,
+            json={"model": config.OLLAMA_MODEL, "messages": messages, "stream": False},
+            timeout=120,
         )
+    except requests.exceptions.ConnectionError:
+        raise LLMError(
+            f"Ollama is not running at {config.OLLAMA_URL}. Start it with `ollama serve`, "
+            f"then pull the model with `ollama pull {config.OLLAMA_MODEL}`."
+        )
+    except requests.exceptions.Timeout:
+        raise LLMError("Ollama took too long to answer. Try again, or use a smaller model.")
+    if r.status_code == 404:
+        raise LLMError(
+            f"Ollama is running but the model '{config.OLLAMA_MODEL}' is not installed. "
+            f"Run `ollama pull {config.OLLAMA_MODEL}`."
+        )
+    if not r.ok:
+        raise LLMError(f"Ollama returned an error (HTTP {r.status_code}).")
+    text = (r.json().get("message") or {}).get("content", "").strip()
+    if not text:
+        raise LLMError("Ollama returned an empty answer. Try again.")
+    return text
 
-        response.raise_for_status()
-        result = response.json()
-        text = result.get("message", {}).get("content", "").strip()
 
-        duration = int((time.time() - start_time) * 1000)
-        return text, "success", duration
+def chat_groq(messages, question=""):
+    model = config.GROQ_LLM_MODEL
+    if model in config.FORBIDDEN_GROQ_MODELS:
+        raise LLMError("This Groq model is reserved for another app. Set GROQ_LLM_MODEL to a different one.")
+    key = config.groq_key()
+    if not key:
+        raise LLMError("GROQ_API_KEY is not set (add it to Streamlit secrets or .env).")
+    try:
+        r = requests.post(
+            f"{config.GROQ_BASE_URL}/chat/completions",
+            headers={"Authorization": f"Bearer {key}"},
+            json={"model": model, "messages": messages, "temperature": 0.5, "max_tokens": 300},
+            timeout=config.REQUEST_TIMEOUT,
+        )
+    except requests.exceptions.RequestException:
+        raise LLMError(friendly("The assistant is unreachable right now. Please try again.",
+                                "المساعد غير متاح حالياً. حاول مرة أخرى.", question))
+    if r.status_code == 429:
+        raise LLMError(friendly("The free demo is busy (rate limit). Please wait a minute and try again.",
+                                "النسخة التجريبية مشغولة الآن. انتظر دقيقة وحاول مرة أخرى.", question))
+    if not r.ok:
+        raise LLMError(friendly("The assistant had a problem answering. Please try again.",
+                                "حدثت مشكلة في الرد. حاول مرة أخرى.", question))
+    try:
+        text = r.json()["choices"][0]["message"]["content"].strip()
+    except (KeyError, IndexError, ValueError):
+        text = ""
+    if not text:
+        raise LLMError(friendly("The assistant returned an empty answer. Please try again.",
+                                "لم يصل رد. حاول مرة أخرى.", question))
+    return text
 
-    except Exception as e:
-        print(f"LLM error: {e}")
-        return "Sorry, I had an error.", "error", 0
+
+def get_llm_response(question, history, mode=None):
+    """Returns (answer, status, response_time_ms). Raises LLMError with a user-safe message."""
+    mode = mode or config.MODE
+    start = time.time()
+    messages = build_messages(history, question)
+    text = chat_groq(messages, question) if mode == "demo" else chat_ollama(messages)
+    return text, "success", int((time.time() - start) * 1000)

@@ -1,9 +1,4 @@
-streamlit
-pyttsx3
-sounddevice
-vosk
-transformers
-torch
-ollama
+# Demo / Streamlit Cloud set. Local mode extras: requirements-local.txt
+streamlit>=1.40
+requests
 python-dotenv
-sqlite3

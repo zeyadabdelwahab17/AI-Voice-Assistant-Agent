@@ -1,103 +1,107 @@
-# AI Voice Assistant Agent (Gen AI Chatbot)
+# AI Voice Assistant Agent
 
-A locally-run voice-enabled AI assistant built with the Mistral model via Ollama, using Vosk for offline speech recognition, pyttsx3 for text-to-speech, and SQLite for memory. The assistant runs through a clean and minimal Streamlit web UI.
+A bilingual (English + Arabic) voice assistant built with Streamlit. It runs in two modes:
 
----
+| | **Local mode** (offline, private) | **Demo mode** (cloud, in the browser) |
+|---|---|---|
+| Voice input | Vosk + your microphone | Streamlit `st.audio_input` (browser mic) |
+| Speech-to-text | Vosk (offline) | Groq Whisper `whisper-large-v3-turbo` (auto-detects Arabic / English) |
+| LLM | Ollama (`mistral` by default) | Groq `llama-3.3-70b-versatile` |
+| Voice reply | pyttsx3 (system TTS) | Browser's built-in `speechSynthesis` |
+| Memory | SQLite, last 5 turns | `st.session_state`, last 5 turns |
+| Cost | Free | Free tier, no credit card |
 
-##  Tech Stack
-
- LLM: Mistral via Ollama
-
- Voice Input: Vosk
-
- Voice Output: pyttsx3
-
- Memory: SQLite
-
- UI: Streamlit
-
- Language: Python 3.10+
+🔗 **Live demo:** _coming soon: `https://<your-app>.streamlit.app`_
 
 ---
 
-## Features
+## Architecture
 
- Offline voice interaction: listens to your speech and replies by voice
-
- Local inference with Mistral via Ollama (no internet required after setup)
-
- Context-aware assistant with persistent memory (SQLite)
-
- Lightweight Streamlit UI for input/output tracking
-
----
-
-##  Memory (SQLite Schema)
-
-```sql
-
-CREATE TABLE IF NOT EXISTS conversations (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    question TEXT NOT NULL,
-    response TEXT,
-    status TEXT NOT NULL,         -- 'success', 'error', 'timeout'
-    response_time_ms INTEGER,
-    timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-);
+**Local mode** (`ASSISTANT_MODE=local`)
+```
+Mic ──► Vosk (offline STT) ──► text ─┐
+                                     ├─► Ollama /api/chat ──► reply ──► pyttsx3 (speaker)
+SQLite (last 5 turns) ───────────────┘                            └──► SQLite log
 ```
 
+**Demo mode** (`ASSISTANT_MODE=demo`)
+```
+Browser mic (st.audio_input, ≤30 s WAV)
+   ──► Groq Whisper (whisper-large-v3-turbo) ──► text ─┐
+                                                       ├─► Groq chat (llama-3.3-70b-versatile) ──► reply
+st.session_state (last 5 turns) ───────────────────────┘                                     │
+                                       Browser speechSynthesis (ar-SA / en-US voice) ◄────────┘
+```
+
+Files: `main.py` (UI, picks the mode) · `config.py` (settings) · `llm.py` (prompt, memory, Ollama/Groq) · `speech_input.py` (Vosk, Whisper) · `speech_output.py` (pyttsx3, browser TTS) · `database.py` (SQLite, local only).
+
 ---
 
-##  How to Run
+## Run locally (offline)
 
-1. Start Ollama Server (Terminal 1)
-   
-```bash
-ollama serve
-```
+1. Install Python 3.10–3.12 (Vosk wheels may lag behind newer Pythons), then:
+   ```bash
+   pip install -r requirements-local.txt
+   ```
+2. Download a Vosk model from https://alphacephei.com/vosk/models (e.g. `vosk-model-small-en-us-0.15`) and unzip it in the project root, or point `VOSK_MODEL_PATH` at it. For Arabic, use an Arabic Vosk model instead.
+3. Install [Ollama](https://ollama.com), then:
+   ```bash
+   ollama serve          # terminal 1 (skip if Ollama already runs in the background)
+   ollama pull mistral   # once
+   ```
+4. Copy `.env.example` to `.env` (keep `ASSISTANT_MODE=local`) and run:
+   ```bash
+   streamlit run main.py
+   ```
+If Ollama isn't running, the app tells you so and shows how to start it.
 
-2. Pull and Run the Mistral Model (Terminal 2)
-```bash
-ollama run mistral
-```
-⚠️ Leave both terminals running.
+## Run demo mode on your machine
 
-3. Run the Streamlit App (Terminal 3)
 ```bash
+pip install -r requirements.txt
+cp .env.example .env     # set ASSISTANT_MODE=demo and GROQ_API_KEY (free: https://console.groq.com/keys)
 streamlit run main.py
 ```
 
----
+## Deploy the demo (Streamlit Community Cloud, free)
 
+1. Push this repo to GitHub.
+2. On https://share.streamlit.io, create an app from the repo, branch `main`, main file `main.py`.
+3. In **Advanced settings → Secrets**, paste the contents of `.streamlit/secrets.toml.example` with your real key.
+4. Deploy, then put the app URL in the "Live demo" link above.
 
-##  Voice Input (Vosk)
+**Secrets / env vars**
 
-Download vosk-model-small-en-us-0.15
+| Name | Required | Default |
+|---|---|---|
+| `ASSISTANT_MODE` | yes (cloud: `demo`) | `local` |
+| `GROQ_API_KEY` | demo only | — |
+| `GROQ_LLM_MODEL` | no | `llama-3.3-70b-versatile` |
+| `GROQ_STT_MODEL` | no | `whisper-large-v3-turbo` |
+| `MAX_TURNS` | no | `10` |
+| `MAX_RECORD_SECONDS` | no | `30` |
+| `OLLAMA_URL`, `OLLAMA_MODEL`, `VOSK_MODEL_PATH` | local only | `http://localhost:11434`, `mistral`, `vosk-model-small-en-us-0.15` |
 
-Place the model folder in the project root
-
-assistant.py will load the model automatically at runtime
-
----
-
-##  Voice Output (pyttsx3)
-
-Uses your system’s TTS engine
-
-Works offline and cross-platform (Windows/macOS/Linux)
-
----
-
-##  Use Cases
-Personal AI assistant (offline-friendly)
-
-Education or productivity companion
-
-Local GenAI prototype for voice applications
+🔑 Keys go only in Streamlit secrets or a local `.env`. Both are gitignored, so never commit them.
 
 ---
+
+## Limitations
+
+- **Demo limits:** 10 voice turns per browser session, 30 seconds per recording. Failed requests don't count.
+- **Groq free tier** is rate-limited and shared by all demo visitors; when busy, the app asks you to wait a minute.
+- **Memory is short:** the last 5 turns only. In the demo, it is lost when you reload the page (SQLite isn't used on Streamlit Cloud because its disk isn't persistent).
+- **Voice quality in demo** depends on the voices your browser/OS has. Some systems have no Arabic voice; the text reply is always shown. Some browsers block automatic speech, so use the **🔊 Play reply** button.
+- **Local mode** uses English Vosk by default; Arabic needs an Arabic Vosk model and an Arabic system voice for pyttsx3.
+- General-purpose assistant: answers can be wrong; don't rely on it for medical, legal or financial decisions.
+
+## Tests
+
+```bash
+python tests/test_offline.py     # no network, no key
+python scripts/voice_test.py     # live: 3 voice questions (Arabic, English, memory follow-up); needs GROQ_API_KEY in .env
+```
 
 ## 📸 Screenshots
 
 <img width="1901" height="353" alt="image" src="https://github.com/user-attachments/assets/5aaaa0ad-9f8d-4ae2-b91a-7aba9d0cbeb0" />
-

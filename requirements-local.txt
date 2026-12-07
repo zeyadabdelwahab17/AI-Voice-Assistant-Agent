@@ -1,0 +1,5 @@
+# Local (offline) mode: Vosk + microphone + pyttsx3. Ollama itself is installed separately.
+-r requirements.txt
+vosk
+sounddevice
+pyttsx3
