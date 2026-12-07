@@ -9,6 +9,7 @@ import config
 SYSTEM_PROMPT = (
     "You are a friendly voice assistant. Your answers are read aloud, so keep them short "
     "(1-3 sentences), plain text, no markdown, no lists, no emojis. "
+    "Reply ONLY in Arabic or English, never in any other language. "
     "Always reply in the same language the user spoke: Arabic question -> Arabic answer, "
     "English question -> English answer. Use the earlier conversation to resolve follow-ups "
     "like 'it', 'that' or 'what about...'. "
@@ -34,12 +35,28 @@ def friendly(en, ar, question=""):
     return ar if is_arabic(question) else en
 
 
-def build_messages(history, question, turns=config.MEMORY_TURNS):
-    """history: list of (question, answer) pairs, oldest first. Keeps only the last `turns`."""
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+REPLY_LANG_RULE = {
+    "ar": "Reply in Arabic only (the user's message is Arabic).",
+    "en": "Reply in English only (the user's message is English).",
+}
+
+
+def reply_language(question, lang=None):
+    """'ar' or 'en' only: the transcript's language if known, else from the script of the text."""
+    return lang if lang in ("ar", "en") else ("ar" if is_arabic(question) else "en")
+
+
+def build_messages(history, question, turns=config.MEMORY_TURNS, lang=None):
+    """history: list of (question, answer) pairs, oldest first. Keeps only the last `turns`.
+
+    lang ("ar"/"en", from the final transcript) fixes the reply language.
+    """
+    rule = REPLY_LANG_RULE[reply_language(question, lang)]
+    messages = [{"role": "system", "content": SYSTEM_PROMPT + " " + rule}]
     for q, a in list(history)[-turns:] if turns else []:
         messages.append({"role": "user", "content": q})
         messages.append({"role": "assistant", "content": a})
+    messages.append({"role": "system", "content": rule})
     messages.append({"role": "user", "content": question})
     return messages
 
@@ -109,10 +126,13 @@ def chat_groq(messages, question=""):
     return text
 
 
-def get_llm_response(question, history, mode=None):
-    """Returns (answer, status, response_time_ms). Raises LLMError with a user-safe message."""
+def get_llm_response(question, history, mode=None, lang=None):
+    """Returns (answer, status, response_time_ms). Raises LLMError with a user-safe message.
+
+    lang: "ar"/"en" from the transcript; the reply is always in that language.
+    """
     mode = mode or config.MODE
     start = time.time()
-    messages = build_messages(history, question)
+    messages = build_messages(history, question, lang=lang)
     text = chat_groq(messages, question) if mode == "demo" else chat_ollama(messages)
     return text, "success", int((time.time() - start) * 1000)

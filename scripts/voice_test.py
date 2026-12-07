@@ -23,7 +23,7 @@ except ImportError:
 
 import config
 from llm import get_llm_response, is_arabic
-from speech_input import transcribe_groq_detailed, wav_duration
+from speech_input import transcribe_ar_en, wav_duration
 
 
 def has_any(text, words):
@@ -58,15 +58,16 @@ def main(ids):
     for cid, path, desc, check in cases:
         data = open(path, "rb").read()
         dur = wav_duration(data)
-        heard, lang = transcribe_groq_detailed(data, filename=os.path.basename(path))
-        answer, _, ms = get_llm_response(heard, history, mode="demo")
+        t = transcribe_ar_en(data, "auto", filename=os.path.basename(path))  # same Auto path as the app
+        heard, lang = t["text"], t["language"]
+        answer, _, ms = get_llm_response(heard, history, mode="demo", lang=lang)
         history.append((heard, answer))
         ok = bool(check(answer))
         results.append(ok)
         print(f"[{cid}] {path}" + (f" ({dur:.1f}s)" if dur else ""))
         print(f"  check     : {desc}")
         print(f"  transcript: {heard}")
-        print(f"  language  : {lang}")
+        print(f"  language  : {lang}" + (f" (after {t['calls'] - 1} retries)" if t["calls"] > 1 else ""))
         print(f"  reply     : {answer}  ({ms} ms)")
         print(f"  result    : {'PASS' if ok else 'FAIL'}\n")
     print(f"{sum(results)}/{len(results)} passed")

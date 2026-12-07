@@ -3,7 +3,7 @@ import streamlit.components.v1 as components
 
 import config
 from llm import LLMError, get_llm_response
-from speech_input import STTError
+from speech_input import DAILY_LIMIT_MSG, STTError
 
 st.set_page_config(page_title="Voice Assistant Agent", page_icon="🎤", layout="centered")
 st.title("🎤 Voice Assistant Agent")
@@ -45,7 +45,6 @@ def run_local():
 
 
 MD_SPECIAL = set("\\`*_{}[]()#+-.!|<>~$:")
-DAILY_LIMIT_MSG = "The demo has reached today's limit. Please try again tomorrow."
 GENERIC_ERROR = "Something went wrong. Please try again."
 
 
@@ -64,7 +63,7 @@ def daily_counter():
 
 def run_demo():
     from limits import validate_audio
-    from speech_input import transcribe_groq
+    from pipeline import LANGUAGE_CHOICES, run_turn
     from speech_output import browser_tts_html
 
     ss = st.session_state
@@ -110,6 +109,7 @@ def run_demo():
         return
 
     st.caption(f"{left} of {config.MAX_TURNS} voice turns left · max {int(config.MAX_RECORD_SECONDS)} s per recording")
+    lang_label = st.radio("Speech language", list(LANGUAGE_CHOICES), horizontal=True, key="stt_lang")
     audio = st.audio_input("Record your question (English or Arabic)", sample_rate=16000, key=f"rec_{ss.rec_n}")
     if audio is None:
         return
@@ -128,18 +128,17 @@ def run_demo():
 
     question = answer = error = None
     try:
-        with st.spinner("Transcribing..."):
-            question = transcribe_groq(data)
-        if question:
-            with st.spinner("Thinking..."):
-                answer, _, _ = get_llm_response(question, ss.history, mode="demo")
+        with st.spinner("Transcribing and thinking..."):
+            heard, answer = run_turn(data, LANGUAGE_CHOICES[lang_label], ss.history,
+                                     counter, config.MAX_DAILY_TURNS)
+        question = heard["text"]
     except (STTError, LLMError) as e:
         error = str(e)                      # fixed, user-safe messages
     except Exception:
         error = GENERIC_ERROR               # never show raw exception text
 
     if error:
-        counter.release()                   # failed calls don't count
+        counter.release()                   # failed turn doesn't count (Whisper retries already made still do)
         reset(error)
     if not question:
         reset("I couldn't hear any words. Please try again.")

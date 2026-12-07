@@ -5,7 +5,7 @@ A bilingual (English + Arabic) voice assistant built with Streamlit. It runs in 
 | | **Local mode** (offline, private) | **Demo mode** (cloud, in the browser) |
 |---|---|---|
 | Voice input | Vosk + your microphone | Streamlit `st.audio_input` (browser mic) |
-| Speech-to-text | Vosk (offline) | Groq Whisper `whisper-large-v3-turbo` (auto-detects Arabic / English) |
+| Speech-to-text | Vosk (offline) | Groq Whisper `whisper-large-v3-turbo`; selector Auto / العربية / English. In Auto, a language other than Arabic/English is re-transcribed as both and the better result is kept |
 | LLM | Ollama (`mistral` by default) | Groq `openai/gpt-oss-20b` |
 | Voice reply | pyttsx3 (system TTS) | Browser's built-in `speechSynthesis` |
 | Memory | SQLite, last 5 turns | `st.session_state`, last 5 turns |
@@ -92,7 +92,6 @@ streamlit run main.py
 ## Limitations
 
 - **Demo limits:** 10 voice turns per browser session, 30 seconds and 2 MB per recording (checked on the server), and 150 turns per day for all visitors together. The daily counter is in memory: it resets at midnight UTC and whenever the app restarts. Failed requests don't count.
-- Arabic recognition is strongest in Modern Standard Arabic; Egyptian dialect words may occasionally be misheard by Whisper, which can affect follow-up answers.
 - **Speech recognition of Egyptian dialect** isn't perfect: in testing, Whisper heard "وإيه" as "وإيط", and the assistant sometimes then answered about Italy instead of the topic in memory.
 - **Groq free tier** is rate-limited and shared by all demo visitors; when busy, the app asks you to wait a minute.
 - **Memory is short:** the last 5 turns only. In the demo, it is lost when you reload the page (SQLite isn't used on Streamlit Cloud because its disk isn't persistent).
