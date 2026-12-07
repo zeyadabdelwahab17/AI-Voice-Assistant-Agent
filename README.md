@@ -92,6 +92,7 @@ streamlit run main.py
 ## Limitations
 
 - **Demo limits:** 10 voice turns per browser session, 30 seconds and 2 MB per recording (checked on the server), and 150 turns per day for all visitors together. The daily counter is in memory: it resets at midnight UTC and whenever the app restarts. Failed requests don't count.
+- Arabic recognition is strongest in Modern Standard Arabic; Egyptian dialect words may occasionally be misheard by Whisper, which can affect follow-up answers.
 - **Speech recognition of Egyptian dialect** isn't perfect: in testing, Whisper heard "وإيه" as "وإيط", and the assistant sometimes then answered about Italy instead of the topic in memory.
 - **Groq free tier** is rate-limited and shared by all demo visitors; when busy, the app asks you to wait a minute.
 - **Memory is short:** the last 5 turns only. In the demo, it is lost when you reload the page (SQLite isn't used on Streamlit Cloud because its disk isn't persistent).
