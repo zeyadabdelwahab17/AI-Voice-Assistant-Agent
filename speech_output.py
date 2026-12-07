@@ -50,23 +50,40 @@ def _js_literal(value):
     return s.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
 
 
-def browser_tts_html(text, autoplay=True):
+def clamp_rate(rate):
+    """Speech speed for speechSynthesis, always a float in 0.5-2.0 (UI slider is 0.8-1.3)."""
+    try:
+        r = float(rate)
+    except (TypeError, ValueError):
+        return 1.0
+    return 1.0 if r != r else min(2.0, max(0.5, r))  # r != r catches NaN
+
+
+def browser_tts_html(text, autoplay=True, rate=1.0):
     """Demo mode: HTML/JS that reads `text` aloud with the browser's built-in voices.
 
     Browsers may block speech that was not started by a click inside the frame, so a
     play button is always shown as well. All dynamic values are encoded.
     """
     lang = "ar" if is_arabic(text) else "en"
-    label = html.escape("🔊 تشغيل الرد" if lang == "ar" else "🔊 Play reply")
+    label = html.escape("🔊 تشغيل" if lang == "ar" else "🔊 Play")
     payload = _js_literal({
         "text": text,
         "prefs": VOICE_PREFS[lang],
         "note": NO_VOICE_NOTE[lang],
         "auto": bool(autoplay),
+        "rate": clamp_rate(rate),
     })
     return f"""
-<button id="say" style="font:14px sans-serif;padding:6px 14px;border-radius:8px;border:1px solid #ccc;cursor:pointer">{label}</button>
-<span id="note" style="font:12px sans-serif;color:#888;margin-left:8px"></span>
+<style>
+  html, body {{ margin: 0; padding: 2px 0; background: transparent; }}
+  #say {{ font: 500 13px 'IBM Plex Sans Arabic', 'Segoe UI', sans-serif; padding: 5px 12px; border-radius: 999px;
+         border: 1px solid #7C5CFF88; background: #7C5CFF1F; color: #E8E8EE; cursor: pointer; }}
+  #say:hover {{ background: #7C5CFF40; }}
+  #note {{ font: 12px/1.35 'Segoe UI', sans-serif; color: #A7A7B5; margin-left: 8px; }}
+</style>
+<button id="say">{label}</button>
+<span id="note"></span>
 <script>
 {PICK_VOICE_JS}
 const p = {payload};
@@ -80,6 +97,7 @@ function say() {{
   const u = new SpeechSynthesisUtterance(p.text);
   u.voice = v;
   u.lang = v.lang;
+  u.rate = p.rate;
   synth.speak(u);
 }}
 document.getElementById('say').onclick = say;

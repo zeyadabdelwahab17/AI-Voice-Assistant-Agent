@@ -13,13 +13,19 @@ A bilingual (English + Arabic) voice assistant in Streamlit, with two modes pick
 5. **Speech-to-text is `whisper-large-v3-turbo`** (auto language detection: Arabic + English).
 6. **Voice reply in demo = browser `speechSynthesis`**, not Groq TTS (Orpheus is preview, Arabic is Saudi-only, the published limits are 100 requests/day, and free-tier access isn't documented).
 7. **Demo limits:** max 10 voice turns per session (`MAX_TURNS`), max 30 s and 2 MB per recording, checked in Python (`MAX_RECORD_SECONDS`, `MAX_AUDIO_MB`), and a global daily cap shared by all sessions (`MAX_DAILY_TURNS`, default 150, `st.cache_resource`, in-memory). Failed API calls do not count as a turn.
+   Typed and example-chip questions skip Whisper but use a session turn and a daily-cap slot; max `MAX_TEXT_CHARS` (300), cleaned by `limits.clean_text`.
+   **Static HTML only:** `unsafe_allow_html` / `st.html` take only `ui_static` constants; never put user input, transcripts or replies into them (tests check this).
    **Model text is untrusted:** anything from the LLM or Whisper that goes into HTML/JS must be JSON-encoded (`speech_output._js_literal`), and chat text is Markdown-escaped (`main.plain`).
 8. **Errors are friendly and fixed.** Never show raw exceptions, URLs with keys, headers or stack traces to the user (`.streamlit/config.toml` sets `showErrorDetails = "none"`). Ollama not running → say so and how to start it.
 9. `requirements.txt` is the **cloud/demo** set (no vosk, sounddevice, pyttsx3, torch, transformers). Local extras go in `requirements-local.txt`.
 10. After code changes run `python tests/test_offline.py` (no network, no key needed).
 
 ## Layout
-- `main.py`: Streamlit entrypoint, picks the mode
+- `main.py`: Streamlit entrypoint, picks the mode; demo page layout ("Studio" design)
+- `ui_static.py`: static CSS/HTML constants (header, footer, sidebar text, example questions)
+- `pipeline.py`: voice turn (Whisper + ar/en fallback → LLM) and typed turn (LLM only), with timings
+- `.streamlit/config.toml`: dark theme (accent #7C5CFF) and hidden error details
+- `docs/screenshots/`: desktop + mobile screenshots (Playwright with Edge)
 - `config.py`: settings from Streamlit secrets → env → defaults
 - `llm.py`: message building (last 5 turns), Ollama + Groq chat, friendly errors
 - `speech_input.py`: Vosk (local) and Groq Whisper (demo) transcription, WAV duration check
