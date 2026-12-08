@@ -77,8 +77,10 @@ def browser_tts_html(text, autoplay=True, rate=1.0):
     })
     return f"""
 <style>
-  html, body {{ margin: 0; padding: 2px 0; background: transparent; }}
+  html, body {{ margin: 0; padding: 0; height: 100%; overflow: hidden; background: transparent; }}
+  body {{ display: flex; align-items: center; }}
   #say {{ font: 500 13px 'IBM Plex Sans Arabic', 'Segoe UI', sans-serif; padding: 5px 12px; border-radius: 999px;
+         line-height: 1.2; white-space: nowrap; box-sizing: border-box; max-width: 100%;
          border: 1px solid #7C5CFF88; background: #7C5CFF1F; color: #E8E8EE; cursor: pointer; }}
   #say:hover {{ background: #7C5CFF40; }}
   #say.off {{ opacity: .55; border-color: #44455A; background: transparent; cursor: help; }}

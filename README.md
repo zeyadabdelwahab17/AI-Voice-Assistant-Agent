@@ -5,7 +5,7 @@ A bilingual (English + Arabic) voice assistant built with Streamlit. It runs in 
 | | **Local mode** (offline, private) | **Demo mode** (cloud, in the browser) |
 |---|---|---|
 | Voice input | Vosk + your microphone | Browser mic in Streamlit's `st.chat_input` (voice or text) |
-| Speech-to-text | Vosk (offline) | Groq Whisper `whisper-large-v3-turbo`; selector Auto / العربية / English. In Auto, a language other than Arabic/English is re-transcribed as both and the better result is kept |
+| Speech-to-text | Vosk (offline) | Groq Whisper: `whisper-large-v3-turbo` detects the language (and does English), Arabic is transcribed with `whisper-large-v3` (clearly better on Egyptian dialect in an A/B on real recordings); selector Auto / العربية / English. In Auto, a language other than Arabic/English is re-transcribed as both and the better result is kept |
 | LLM | Ollama (`mistral` by default) | Groq `openai/gpt-oss-20b` |
 | Voice reply | pyttsx3 (system TTS) | Browser's built-in `speechSynthesis` |
 | Memory | SQLite, last 5 turns | `st.session_state`, last 5 turns |
@@ -27,7 +27,7 @@ SQLite (last 5 turns) ───────────────┘          
 **Demo mode** (`ASSISTANT_MODE=demo`)
 ```
 Browser mic (st.chat_input, 16 kHz WAV) ─► server checks: ≤2 MB, ≤30 s, daily cap
-   ──► Groq Whisper (whisper-large-v3-turbo) ──► text ─┐
+   ──► Groq Whisper (turbo detect; Arabic: large-v3) ──► text ─┐
                                                        ├─► Groq chat (openai/gpt-oss-20b) ──► reply
 st.session_state (last 5 turns) ───────────────────────┘                                  │
                          Browser speechSynthesis (ar-EG → ar-*, en-US → en-*) ◄──────────────┘
@@ -78,7 +78,9 @@ streamlit run main.py
 | `ASSISTANT_MODE` | yes (cloud: `demo`) | `local` |
 | `GROQ_API_KEY` | demo only | — |
 | `GROQ_LLM_MODEL` | no | `openai/gpt-oss-20b` (never `qwen/qwen3.8-27b` or `openai/gpt-oss-120b`) |
-| `GROQ_STT_MODEL` | no | `whisper-large-v3-turbo` |
+| `GROQ_STT_MODEL` | no | `whisper-large-v3-turbo` (language detection + English) |
+| `GROQ_STT_MODEL_AR` | no | `whisper-large-v3` (Arabic; set it to the turbo model to save the extra call in Auto) |
+| `GROQ_STT_PROMPT` | no | `off` · `generic` (common Egyptian words) · `context` (+ previous question). Off by default: prompts made large-v3 invent text in testing |
 | `MAX_TURNS` | no | `10` |
 | `MAX_RECORD_SECONDS` | no | `30` |
 | `MAX_DAILY_TURNS` | no | `150` (all visitors together) |
@@ -97,7 +99,7 @@ streamlit run main.py
 ## Limitations
 
 - **Demo limits:** 10 turns per browser session (voice, typed or example questions; "New conversation" clears the chat but not the count), 30 seconds and 2 MB per recording (checked on the server), and 150 turns per day for all visitors together. The daily counter is in memory: it resets at midnight UTC and whenever the app restarts. Failed requests don't count.
-- **Speech recognition of Egyptian dialect** isn't perfect: in testing, Whisper heard "وإيه" as "وإيط", and the assistant sometimes then answered about Italy instead of the topic in memory.
+- **Speech recognition of Egyptian dialect** isn't perfect: in testing, Whisper heard "وإيه" as "وإيط", and the assistant sometimes then answered about Italy instead of the topic in memory. Arabic now goes through `whisper-large-v3`, which is better but still mishears some dialect words (e.g. "الجو" → "الجهوة"); when a transcript makes no sense, the assistant says what it heard and asks you to repeat or type it. In Auto mode an Arabic question costs two Whisper calls (detect + large-v3).
 - **Groq free tier** is rate-limited and shared by all demo visitors; when busy, the app asks you to wait a minute.
 - **Memory is short:** the last 5 turns only. In the demo, it is lost when you reload the page (SQLite isn't used on Streamlit Cloud because its disk isn't persistent).
 - **Voice quality in demo** depends on the voices your browser/OS has. Some systems have no Arabic voice; the text reply is always shown. Some browsers block automatic speech, so use the **🔊 Play reply** button.

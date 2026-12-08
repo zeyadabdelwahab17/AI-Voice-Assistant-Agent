@@ -26,7 +26,9 @@ def run_turn(audio_bytes, choice, history, counter, daily_limit, on_step=None):
     step = on_step or (lambda name: None)
     step("transcribing")
     start = time.time()
-    t = transcribe_ar_en(audio_bytes, choice, reserve_call=lambda: counter.try_acquire(daily_limit))
+    previous = history[-1]["q"] if history else None
+    t = transcribe_ar_en(audio_bytes, choice, reserve_call=lambda: counter.try_acquire(daily_limit),
+                         previous=previous)
     t["stt_ms"] = int((time.time() - start) * 1000)
     if not t["text"]:
         return t, None, None

@@ -65,14 +65,19 @@ def daily_counter():
     return DailyCounter()
 
 
+# Fits "🔊 تشغيل" / "🔊 Play" / "🔇" with room to spare; the widget hides overflow, so never scrollbars.
+TTS_FRAME_W, TTS_FRAME_H = 120, 40
+
+
 def tts_frame(text, autoplay, rate):
     """Speech widget: fixed HTML, every model-derived value inside is JSON-encoded (speech_output)."""
     from speech_output import browser_tts_html
 
     if hasattr(st, "iframe"):
-        st.iframe(browser_tts_html(text, autoplay=autoplay, rate=rate), height=34, width=92)
+        st.iframe(browser_tts_html(text, autoplay=autoplay, rate=rate), height=TTS_FRAME_H, width=TTS_FRAME_W,
+                  alt="Play reply")
     else:  # older Streamlit
-        components.html(browser_tts_html(text, autoplay=autoplay, rate=rate), height=34, width=92)
+        components.html(browser_tts_html(text, autoplay=autoplay, rate=rate), height=TTS_FRAME_H, width=TTS_FRAME_W)
 
 
 def scroll_to_latest():

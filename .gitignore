@@ -6,3 +6,6 @@ __pycache__/
 *.pyc
 .venv/
 venv/
+
+# Real voice recordings (private, never commit)
+test_audio/real/
