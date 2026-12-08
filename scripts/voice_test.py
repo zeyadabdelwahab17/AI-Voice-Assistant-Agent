@@ -53,7 +53,8 @@ def main(ids):
     if not config.groq_key():
         sys.exit("GROQ_API_KEY not found in this repo's .env. Add it (see .env.example) and run again.")
     cases = [c for c in CASES if not ids or c[0] in ids]
-    print(f"STT: {config.GROQ_STT_MODEL} | LLM: {config.GROQ_LLM_MODEL}\n")
+    print(f"STT: {config.GROQ_STT_MODEL} (Arabic: {config.GROQ_STT_MODEL_AR}, prompt {config.GROQ_STT_PROMPT})"
+          f" | LLM: {config.GROQ_LLM_MODEL}\n")
     history, results = [], []
     for cid, path, desc, check in cases:
         data = open(path, "rb").read()
