@@ -1,3 +1,5 @@
+import logging
+
 import streamlit as st
 import streamlit.components.v1 as components
 
@@ -10,6 +12,8 @@ st.set_page_config(page_title="Voice Assistant Agent", page_icon="🎤", layout=
 
 MD_SPECIAL = set("\\`*_{}[]()#+-.!|<>~$:")
 GENERIC_ERROR = "Something went wrong. Please try again."
+APP_ERROR = "Something went wrong. Please refresh the page. / حصلت مشكلة، اعمل ريفريش للصفحة."
+log = logging.getLogger("voice_assistant.app")
 
 
 def plain(text):
@@ -276,7 +280,18 @@ def run_demo():
             "stt_ms": heard.get("stt_ms"), "llm_ms": llm_ms})
 
 
+def run_demo_safe():
+    """Last line of defence: any unexpected error is logged server-side and visitors see one fixed,
+    bilingual message (no traceback, no file paths). st.rerun()/st.stop() raise BaseException
+    subclasses, so they pass through untouched."""
+    try:
+        run_demo()
+    except Exception as e:
+        log.exception("Unhandled error in demo page (%s)", type(e).__name__)
+        st.error(APP_ERROR, icon="⚠️")
+
+
 if config.MODE == "demo":
-    run_demo()
+    run_demo_safe()
 else:
     run_local()

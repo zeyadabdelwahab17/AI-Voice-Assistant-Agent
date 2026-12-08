@@ -603,6 +603,24 @@ try:
               any("\\!\\[x\\]" in v and "\\<img" in v and "\\$x\\$" in v for v in md))
         check("history: no user/model text in any unsafe_allow_html element",
               not any(x in v for v in unsafe_markdown(at3) for x in ("onerror", "alert(", "evil", "display:none")))
+
+        # Stale ui_static module (cloud partial redeploy): friendly bilingual message, logged server-side
+        import ui_static
+        saved = ui_static.WELCOME_ANCHOR
+        del ui_static.WELCOME_ANCHOR
+        try:
+            with mock.patch("logging.Logger.exception") as logged:
+                at4 = new_app()
+                at4.run()
+        finally:
+            ui_static.WELCOME_ANCHOR = saved
+        app_error = "Something went wrong. Please refresh the page. / حصلت مشكلة، اعمل ريفريش للصفحة."
+        check("crash guard: uncaught error caught (no exception element)", not at4.exception)
+        check("crash guard: shows bilingual refresh message", [e.value for e in at4.error] == [app_error])
+        check("crash guard: error logged server-side", logged.call_count == 1)
+        shown = " ".join(str(e.value) for e in list(at4.error) + list(at4.markdown) + list(at4.info))
+        check("crash guard: no traceback, path or error type on page",
+              not any(x in shown for x in ("Traceback", "WELCOME_ANCHOR", "AttributeError", ".py")))
         config.MODE = "local"
 except ImportError:
     print("SKIP AppTest (streamlit not installed)")
