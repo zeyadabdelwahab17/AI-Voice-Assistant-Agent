@@ -12,7 +12,7 @@ A bilingual (English + Arabic) voice assistant in Streamlit, with two modes pick
 4. **Groq LLM is `openai/gpt-oss-20b`.** (`llama-3.3-70b-versatile` is not on the free tier: `model_not_found`; `allam-2-7b` answered English questions in Arabic.) It must never be `qwen/qwen3.8-27b` (shop-reply-bot) or `openai/gpt-oss-120b` (Medical-ChatBot): Groq rate limits are per model, so sharing would make the bots starve each other.
    gpt-oss runs with `reasoning_effort` low and `max_completion_tokens` 300 (secrets `GROQ_REASONING_EFFORT`, `GROQ_MAX_COMPLETION_TOKENS`).
 5. **Speech-to-text:** `whisper-large-v3-turbo` detects the language and does English; Arabic uses `whisper-large-v3` (`GROQ_STT_MODEL_AR`, won the A/B on real Egyptian recordings). Whisper `prompt` is off by default (`GROQ_STT_PROMPT`: it made large-v3 invent text); if used, it must be generic Egyptian words, never test sentences.
-   LLM replies: unclear transcript → say what was heard and ask to repeat/type (no refusal); Arabic → short, light Egyptian; a reply in the wrong language is re-asked once (`llm.wrong_language`).
+   LLM replies: no internet → recent events/scores/news/prices = "no up-to-date info", never invented names/numbers, disputed facts = "debated"; the misheard reply is only for truly incoherent transcripts (never for clear but hard/niche/recent questions) → say what was heard and ask to repeat/type (no refusal); no test-specific topics in the prompt; Arabic → short, light Egyptian; a reply in the wrong language is re-asked once (`llm.wrong_language`).
 6. **Voice reply in demo = browser `speechSynthesis`**, not Groq TTS (Orpheus is preview, Arabic is Saudi-only, the published limits are 100 requests/day, and free-tier access isn't documented).
 7. **Demo limits:** max 10 voice turns per session (`MAX_TURNS`), max 30 s and 2 MB per recording, checked in Python (`MAX_RECORD_SECONDS`, `MAX_AUDIO_MB`), and a global daily cap shared by all sessions (`MAX_DAILY_TURNS`, default 150, `st.cache_resource`, in-memory). Failed API calls do not count as a turn.
    Typed and example-chip questions skip Whisper but use a session turn and a daily-cap slot; max `MAX_TEXT_CHARS` (300), cleaned by `limits.clean_text`.
@@ -37,4 +37,5 @@ A bilingual (English + Arabic) voice assistant in Streamlit, with two modes pick
 - `database.py`: SQLite log + memory (local mode only)
 - `tests/test_offline.py`: offline tests (HTTP mocked)
 - `scripts/voice_test.py`: live end-to-end test on 4 audio files (needs `GROQ_API_KEY` in this repo's `.env`)
+- `scripts/llm_check.py`: live LLM behaviour check (recent fact, disputed fact, garbled input), several runs each
 - Streamlit Cloud: set Python 3.12 in Advanced settings
