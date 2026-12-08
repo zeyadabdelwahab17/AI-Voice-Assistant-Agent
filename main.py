@@ -66,9 +66,25 @@ def tts_frame(text, autoplay, rate):
     from speech_output import browser_tts_html
 
     if hasattr(st, "iframe"):
-        st.iframe(browser_tts_html(text, autoplay=autoplay, rate=rate), height=54)
+        st.iframe(browser_tts_html(text, autoplay=autoplay, rate=rate), height=34, width=92)
     else:  # older Streamlit
-        components.html(browser_tts_html(text, autoplay=autoplay, rate=rate), height=54)
+        components.html(browser_tts_html(text, autoplay=autoplay, rate=rate), height=34, width=92)
+
+
+def scroll_to_latest():
+    """Static helper frame (ui_static) that scrolls the newest reply into view, then hides itself."""
+    if hasattr(st, "iframe"):
+        st.iframe(ui.SCROLL_TO_LATEST, height=1)
+    else:
+        components.html(ui.SCROLL_TO_LATEST, height=1)
+
+
+def no_arabic_voice_notice():
+    """Static notice (ui_static); its own script hides it when an Arabic voice exists or after dismissal."""
+    if hasattr(st, "iframe"):
+        st.iframe(ui.NO_AR_VOICE_NOTICE, height=42)
+    else:
+        components.html(ui.NO_AR_VOICE_NOTICE, height=42)
 
 
 def turn_meta(m):
@@ -85,7 +101,6 @@ def run_demo():
     ss = st.session_state
     ss.setdefault("history", [])     # list of dicts {q, a, lang, stt_ms, llm_ms}; last 5 are memory
     ss.setdefault("turns_used", 0)
-    ss.setdefault("rec_n", 0)        # bump to reset the recorder widget
     ss.setdefault("notice", None)
     ss.setdefault("speak_now", False)
     ss.setdefault("autoplay", True)
@@ -98,6 +113,18 @@ def run_demo():
     left = max(0, config.MAX_TURNS - ss.turns_used)
     daily_full = counter.reached(config.MAX_DAILY_TURNS)
     can_ask = left > 0 and not daily_full
+    pending_text = None
+    audio = None
+    lang_label = "Auto"
+
+    def chips():
+        """The 4 'Try asking' examples; returns the clicked one (or None)."""
+        clicked = None
+        cols = st.columns(2)
+        for i, example in enumerate(ui.EXAMPLES):
+            if cols[i % 2].button(example, key=f"ex_{i}", use_container_width=True):
+                clicked = example
+        return clicked
 
     # ---------- sidebar ----------
     with st.sidebar:
@@ -114,59 +141,67 @@ def run_demo():
             ss.history = []
             ss.notice = None
             ss.speak_now = False
-            ss.rec_n += 1
             st.rerun()
+        st.markdown(ui.FOOTER, unsafe_allow_html=True)
 
-    # ---------- record area (hero) ----------
-    audio = None
-    lang_label = "Auto"
-    pending_text = None
-    with st.container(border=True):
-        st.markdown(ui.HERO_ANCHOR, unsafe_allow_html=True)
-        if daily_full:
-            st.info(DAILY_LIMIT_MSG)
-        elif left <= 0:
-            st.info(f"You've used all {config.MAX_TURNS} turns for this session. "
-                    "Run the app locally for unlimited use.")
-        else:
-            lang_label = st.segmented_control("Speech language", list(LANGUAGE_CHOICES), default="Auto",
-                                              required=True, key="stt_lang") or "Auto"
-            audio = st.audio_input("Record your question · سجّل سؤالك", sample_rate=16000,
-                                   key=f"rec_{ss.rec_n}")
-            st.caption(f"{left} of {config.MAX_TURNS} turns left · max {int(config.MAX_RECORD_SECONDS)} s per recording")
-        status_box = st.empty()
-        if ss.notice:
-            st.warning(ss.notice)
-            ss.notice = None
-
-    # ---------- try asking + typed question ----------
-    if can_ask:
-        st.caption("TRY ASKING")
-        cols = st.columns(2)
-        for i, example in enumerate(ui.EXAMPLES):
-            if cols[i % 2].button(example, key=f"ex_{i}", use_container_width=True):
-                pending_text = example
-        with st.form("typed", clear_on_submit=True, border=False):
-            c1, c2 = st.columns([5, 1], vertical_alignment="bottom")
-            typed = c1.text_input("Or type your question / أو اكتب سؤالك", max_chars=config.MAX_TEXT_CHARS,
-                                  placeholder="Type here… · اكتب هنا…")
-            if c2.form_submit_button("Send", use_container_width=True):
-                pending_text = typed
-
-    # ---------- conversation ----------
-    if ss.history:
-        st.caption("CONVERSATION")
+    # ---------- conversation (or welcome block when empty) ----------
+    if any(m.get("lang") == "ar" for m in ss.history):
+        no_arabic_voice_notice()
+    if not ss.history:
+        with st.container(border=True):
+            st.markdown(ui.WELCOME_ANCHOR, unsafe_allow_html=True)
+            st.markdown(ui.WELCOME, unsafe_allow_html=True)
+            if can_ask:
+                with st.container(key="chips"):
+                    pending_text = chips()
+        st.markdown(ui.FOOTER, unsafe_allow_html=True)
+    else:
         last = len(ss.history) - 1
         for i, m in enumerate(ss.history):
             with st.chat_message("user"):
                 st.markdown(plain(m["q"]))
             with st.chat_message("assistant"):
                 st.markdown(plain(m["a"]))
-                tts_frame(m["a"], autoplay=(i == last and ss.speak_now and ss.autoplay), rate=ss.rate)
-                st.caption(turn_meta(m))
+                c1, c2 = st.columns([1, 4], vertical_alignment="center")
+                with c1:
+                    tts_frame(m["a"], autoplay=(i == last and ss.speak_now and ss.autoplay), rate=ss.rate)
+                c2.caption(turn_meta(m))
+        if ss.speak_now:                       # a new reply just arrived: bring it above the dock
+            scroll_to_latest()
         ss.speak_now = False
+    status_box = st.empty()
 
-    st.markdown(ui.FOOTER, unsafe_allow_html=True)
+    # ---------- input dock (pinned to the bottom) ----------
+    with st.bottom:
+        if ss.notice:
+            st.warning(ss.notice)
+            ss.notice = None
+        if daily_full:
+            st.info(DAILY_LIMIT_MSG)
+        elif left <= 0:
+            st.info(f"You've used all {config.MAX_TURNS} turns for this session. "
+                    "Run the app locally for unlimited use.")
+        else:
+            c1, c2 = st.columns([3, 2], vertical_alignment="center")
+            with c1:
+                lang_label = st.segmented_control(
+                    "Speech language", list(LANGUAGE_CHOICES), default="Auto", required=True,
+                    key="stt_lang", label_visibility="collapsed",
+                    help=f"Language of your voice question (max {int(config.MAX_RECORD_SECONDS)} s). "
+                         "Auto detects Arabic or English.") or "Auto"
+            c2.caption(f"{left}/{config.MAX_TURNS} turns left")
+            if ss.history:
+                with st.expander("💡 Try asking"):
+                    pending_text = chips() or pending_text
+            sent = st.chat_input(ui.INPUT_PLACEHOLDER, key="ask", accept_audio=True, audio_sample_rate=16000,
+                                 max_chars=config.MAX_TEXT_CHARS,
+                                 max_upload_size=max(1, int(config.MAX_AUDIO_BYTES // (1024 * 1024))),
+                                 submit_mode="disable")
+            if sent is not None:
+                if getattr(sent, "audio", None) is not None:
+                    audio = sent.audio                 # voice wins if both were sent
+                else:
+                    pending_text = sent if isinstance(sent, str) else (getattr(sent, "text", "") or "")
 
     # ---------- process a new turn (after the page is drawn) ----------
     if not can_ask or (pending_text is None and audio is None):
@@ -174,7 +209,6 @@ def run_demo():
 
     def reset(notice=None):
         ss.notice = notice
-        ss.rec_n += 1
         st.rerun()
 
     def finish(entry):

@@ -4,7 +4,7 @@ A bilingual (English + Arabic) voice assistant built with Streamlit. It runs in 
 
 | | **Local mode** (offline, private) | **Demo mode** (cloud, in the browser) |
 |---|---|---|
-| Voice input | Vosk + your microphone | Streamlit `st.audio_input` (browser mic) |
+| Voice input | Vosk + your microphone | Browser mic in Streamlit's `st.chat_input` (voice or text) |
 | Speech-to-text | Vosk (offline) | Groq Whisper `whisper-large-v3-turbo`; selector Auto / العربية / English. In Auto, a language other than Arabic/English is re-transcribed as both and the better result is kept |
 | LLM | Ollama (`mistral` by default) | Groq `openai/gpt-oss-20b` |
 | Voice reply | pyttsx3 (system TTS) | Browser's built-in `speechSynthesis` |
@@ -26,7 +26,7 @@ SQLite (last 5 turns) ───────────────┘          
 
 **Demo mode** (`ASSISTANT_MODE=demo`)
 ```
-Browser mic (st.audio_input, 16 kHz WAV) ─► server checks: ≤2 MB, ≤30 s, daily cap
+Browser mic (st.chat_input, 16 kHz WAV) ─► server checks: ≤2 MB, ≤30 s, daily cap
    ──► Groq Whisper (whisper-large-v3-turbo) ──► text ─┐
                                                        ├─► Groq chat (openai/gpt-oss-20b) ──► reply
 st.session_state (last 5 turns) ───────────────────────┘                                  │
@@ -115,4 +115,4 @@ Demo mode ("Studio" dark theme). Desktop:
 
 Mobile (390 px) and its sidebar:
 
-<img src="docs/screenshots/mobile-conversation.png" alt="Demo page on a 390 px phone screen" width="300"> <img src="docs/screenshots/mobile-sidebar.png" alt="Sidebar on mobile: how it works, turns left, settings" width="300">
+<img src="docs/screenshots/mobile-empty.png" alt="Empty state on a 390 px phone: welcome block with example questions" width="260"> <img src="docs/screenshots/mobile-conversation.png" alt="Conversation on a 390 px phone; newest reply above the input dock" width="260"> <img src="docs/screenshots/mobile-sidebar.png" alt="Sidebar on mobile: how it works, turns left, settings" width="260">

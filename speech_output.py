@@ -6,9 +6,10 @@ from llm import is_arabic
 
 # Voice preference per reply language: exact locale first, then any voice of that language.
 VOICE_PREFS = {"ar": ["ar-EG", "ar"], "en": ["en-US", "en"]}
+# Short tooltip on the 🔊 button when it can't speak (the full Arabic notice is shown once, ui_static).
 NO_VOICE_NOTE = {
-    "ar": "No Arabic voice in this browser. Try Microsoft Edge for Arabic speech.",
-    "en": "No English voice in this browser.",
+    "ar": "No Arabic voice in this browser",
+    "en": "No English voice in this browser",
 }
 
 # Pure function (no DOM), also run by tests/test_offline.py under Node.
@@ -80,15 +81,15 @@ def browser_tts_html(text, autoplay=True, rate=1.0):
   #say {{ font: 500 13px 'IBM Plex Sans Arabic', 'Segoe UI', sans-serif; padding: 5px 12px; border-radius: 999px;
          border: 1px solid #7C5CFF88; background: #7C5CFF1F; color: #E8E8EE; cursor: pointer; }}
   #say:hover {{ background: #7C5CFF40; }}
-  #note {{ font: 12px/1.35 'Segoe UI', sans-serif; color: #A7A7B5; margin-left: 8px; }}
+  #say.off {{ opacity: .55; border-color: #44455A; background: transparent; cursor: help; }}
 </style>
-<button id="say">{label}</button>
-<span id="note"></span>
+<button id="say" title="">{label}</button>
 <script>
 {PICK_VOICE_JS}
 const p = {payload};
 const synth = window.speechSynthesis;
-const note = (t) => {{ document.getElementById('note').textContent = t; }};
+const btn = document.getElementById('say');
+const note = (t) => {{ btn.textContent = '🔇'; btn.title = t; btn.setAttribute('aria-label', t); btn.classList.add('off'); }};
 function say() {{
   if (!synth) {{ note('Speech is not supported in this browser.'); return; }}
   const v = pickVoice(synth.getVoices(), p.prefs);
@@ -100,7 +101,7 @@ function say() {{
   u.rate = p.rate;
   synth.speak(u);
 }}
-document.getElementById('say').onclick = say;
+btn.onclick = say;
 if (synth) {{
   const start = () => {{ if (p.auto) say(); else if (!pickVoice(synth.getVoices(), p.prefs)) note(p.note); }};
   if (synth.getVoices().length) start(); else synth.onvoiceschanged = () => {{ synth.onvoiceschanged = null; start(); }};
