@@ -10,6 +10,7 @@ A bilingual (English + Arabic) voice assistant in Streamlit, with two modes pick
 2. **Never read, copy or use `.env` files or secrets from any other project folder.** Only this repo's `.env` (created by the user).
 3. **Keys never in chat or repo.** `GROQ_API_KEY` lives only in `.env` (local, gitignored) or Streamlit secrets (cloud). Never print, log, echo or commit a key (terminal, reports, commits), and never paste one into a conversation. Only `.env.example` and `.streamlit/secrets.toml.example` (placeholders) are committed.
 4. **Groq LLM is `openai/gpt-oss-20b`.** (`llama-3.3-70b-versatile` is not on the free tier: `model_not_found`; `allam-2-7b` answered English questions in Arabic.) It must never be `qwen/qwen3.8-27b` (shop-reply-bot) or `openai/gpt-oss-120b` (Medical-ChatBot): Groq rate limits are per model, so sharing would make the bots starve each other.
+   gpt-oss runs with `reasoning_effort` low and `max_completion_tokens` 300 (secrets `GROQ_REASONING_EFFORT`, `GROQ_MAX_COMPLETION_TOKENS`).
 5. **Speech-to-text is `whisper-large-v3-turbo`** (auto language detection: Arabic + English).
 6. **Voice reply in demo = browser `speechSynthesis`**, not Groq TTS (Orpheus is preview, Arabic is Saudi-only, the published limits are 100 requests/day, and free-tier access isn't documented).
 7. **Demo limits:** max 10 voice turns per session (`MAX_TURNS`), max 30 s and 2 MB per recording, checked in Python (`MAX_RECORD_SECONDS`, `MAX_AUDIO_MB`), and a global daily cap shared by all sessions (`MAX_DAILY_TURNS`, default 150, `st.cache_resource`, in-memory). Failed API calls do not count as a turn.
@@ -27,6 +28,7 @@ A bilingual (English + Arabic) voice assistant in Streamlit, with two modes pick
 - `.streamlit/config.toml`: dark theme (accent #7C5CFF) and hidden error details
 - `docs/screenshots/`: desktop + mobile screenshots (Playwright with Edge)
 - `config.py`: settings from Streamlit secrets → env → defaults
+- `groq_http.py`: every Groq HTTP call (keep-alive session per thread, 5 s connect timeout, ≤2 connect-only retries, server-side logs without keys/content). Tests patch `groq_http._send`
 - `llm.py`: message building (last 5 turns), Ollama + Groq chat, friendly errors
 - `speech_input.py`: Vosk (local) and Groq Whisper (demo) transcription, WAV duration check
 - `speech_output.py`: pyttsx3 (local) and browser speech-synthesis HTML (demo); voice order ar-EG → ar-*, en-US → en-*

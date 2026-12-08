@@ -33,7 +33,7 @@ st.session_state (last 5 turns) ────────────────
                          Browser speechSynthesis (ar-EG → ar-*, en-US → en-*) ◄──────────────┘
 ```
 
-Files: `main.py` (UI, picks the mode) · `ui_static.py` (static CSS/HTML of the "Studio" page) · `pipeline.py` (voice and typed turns) · `config.py` (settings) · `limits.py` (daily cap, audio and text checks) · `llm.py` (prompt, memory, Ollama/Groq) · `speech_input.py` (Vosk, Whisper) · `speech_output.py` (pyttsx3, browser TTS) · `database.py` (SQLite, local only).
+Files: `main.py` (UI, picks the mode) · `groq_http.py` (keep-alive Groq calls, capped connect retries, server logs) · `ui_static.py` (static CSS/HTML of the "Studio" page) · `pipeline.py` (voice and typed turns) · `config.py` (settings) · `limits.py` (daily cap, audio and text checks) · `llm.py` (prompt, memory, Ollama/Groq) · `speech_input.py` (Vosk, Whisper) · `speech_output.py` (pyttsx3, browser TTS) · `database.py` (SQLite, local only).
 
 ---
 
@@ -84,6 +84,10 @@ streamlit run main.py
 | `MAX_DAILY_TURNS` | no | `150` (all visitors together) |
 | `MAX_AUDIO_MB` | no | `2` |
 | `MAX_TEXT_CHARS` | no | `300` (typed questions) |
+| `GROQ_REASONING_EFFORT` | no | `low` (`low` / `medium` / `high`; gpt-oss only) |
+| `GROQ_MAX_COMPLETION_TOKENS` | no | `300` (includes reasoning tokens) |
+| `GROQ_CONNECT_TIMEOUT` | no | `5` seconds |
+| `GROQ_CONNECT_RETRIES` | no | `1` (max 2; only when the connection was never established; logged server-side) |
 | `OLLAMA_URL`, `OLLAMA_MODEL`, `VOSK_MODEL_PATH` | local only | `http://localhost:11434`, `mistral`, `vosk-model-small-en-us-0.15` |
 
 🔑 Keys go only in Streamlit secrets or a local `.env`. Both are gitignored, so never commit them.

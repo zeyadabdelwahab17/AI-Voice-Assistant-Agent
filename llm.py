@@ -5,6 +5,7 @@ import time
 import requests
 
 import config
+import groq_http
 
 SYSTEM_PROMPT = (
     "You are a friendly voice assistant. Your answers are read aloud, so keep them short "
@@ -96,17 +97,13 @@ def chat_groq(messages, question=""):
     key = config.groq_key()
     if not key:
         raise LLMError("GROQ_API_KEY is not set (add it to Streamlit secrets or .env).")
-    body = {"model": model, "messages": messages, "temperature": 0.5, "max_tokens": 300}
+    body = {"model": model, "messages": messages, "temperature": 0.5,
+            "max_completion_tokens": config.GROQ_MAX_COMPLETION_TOKENS}
     if model.startswith("openai/gpt-oss"):
-        # reasoning model: keep thinking short and leave room for the visible answer
-        body.update(reasoning_effort="low", max_tokens=1024, include_reasoning=False)
+        # reasoning model: keep thinking short; don't return the reasoning text
+        body.update(reasoning_effort=config.GROQ_REASONING_EFFORT, include_reasoning=False)
     try:
-        r = requests.post(
-            f"{config.GROQ_BASE_URL}/chat/completions",
-            headers={"Authorization": f"Bearer {key}"},
-            json=body,
-            timeout=config.REQUEST_TIMEOUT,
-        )
+        r = groq_http.post("/chat/completions", headers={"Authorization": f"Bearer {key}"}, json=body)
     except requests.exceptions.RequestException:
         raise LLMError(friendly("The assistant is unreachable right now. Please try again.",
                                 "المساعد غير متاح حالياً. حاول مرة أخرى.", question))
