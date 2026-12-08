@@ -17,7 +17,7 @@ A bilingual (English + Arabic) voice assistant in Streamlit, with two modes pick
    Typed and example-chip questions skip Whisper but use a session turn and a daily-cap slot; max `MAX_TEXT_CHARS` (300), cleaned by `limits.clean_text`.
    **Static HTML only:** `unsafe_allow_html` / `st.html` take only `ui_static` constants; never put user input, transcripts or replies into them (tests check this).
    **Model text is untrusted:** anything from the LLM or Whisper that goes into HTML/JS must be JSON-encoded (`speech_output._js_literal`), and chat text is Markdown-escaped (`main.plain`).
-8. **Errors are friendly and fixed.** Never show raw exceptions, URLs with keys, headers or stack traces to the user (`.streamlit/config.toml` sets `showErrorDetails = "none"`). Ollama not running → say so and how to start it.
+8. **Errors are friendly and fixed.** Never show raw exceptions, URLs with keys, headers or stack traces to the user (`.streamlit/config.toml` sets `showErrorDetails = "none"`; `main.run_demo_safe` catches anything uncaught, logs it server-side and shows one fixed bilingual "please refresh" message). Ollama not running → say so and how to start it.
 9. `requirements.txt` is the **cloud/demo** set (no vosk, sounddevice, pyttsx3, torch, transformers). Local extras go in `requirements-local.txt`.
 10. After code changes run `python tests/test_offline.py` (no network, no key needed).
 

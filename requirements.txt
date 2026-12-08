@@ -1,4 +1,4 @@
 # Demo / Streamlit Cloud set. Local mode extras: requirements-local.txt
-streamlit>=1.40
+streamlit>=1.68,<2  # needs client.showErrorDetails = "none"
 requests
 python-dotenv
