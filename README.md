@@ -100,6 +100,7 @@ streamlit run main.py
 
 - **Demo limits:** 10 turns per browser session (voice, typed or example questions; "New conversation" clears the chat but not the count), 30 seconds and 2 MB per recording (checked on the server), and 150 turns per day for all visitors together. The daily counter is in memory: it resets at midnight UTC and whenever the app restarts. Failed requests don't count.
 - **Speech recognition of Egyptian dialect** isn't perfect: in testing, Whisper heard "وإيه" as "وإيط", and the assistant sometimes then answered about Italy instead of the topic in memory. Arabic now goes through `whisper-large-v3`, which is better but still mishears some dialect words (e.g. "الجو" → "الجهوة"); when a transcript makes no sense, the assistant says what it heard and asks you to repeat or type it. In Auto mode an Arabic question costs two Whisper calls (detect + large-v3).
+- **No internet access:** the model only knows what it learned before its training cutoff. For recent events (match results, news, prices, live scores) it says it has no up-to-date information instead of guessing, and it calls disputed facts debated. It can still get niche details wrong (in testing it gave different lengths for Cairo metro lines), so check anything important.
 - **Groq free tier** is rate-limited and shared by all demo visitors; when busy, the app asks you to wait a minute.
 - **Memory is short:** the last 5 turns only. In the demo, it is lost when you reload the page (SQLite isn't used on Streamlit Cloud because its disk isn't persistent).
 - **Voice quality in demo** depends on the voices your browser/OS has. Some systems have no Arabic voice; the text reply is always shown. Some browsers block automatic speech, so use the **🔊 Play reply** button.
@@ -111,6 +112,7 @@ streamlit run main.py
 ```bash
 python tests/test_offline.py     # no network, no key (Node.js optional: runs the voice-picking JS)
 python scripts/voice_test.py     # live: 4 voice questions in one conversation (Arabic, Arabic follow-up, English, English follow-up); needs GROQ_API_KEY in .env
+python scripts/llm_check.py      # live: recent fact (no invented answer), disputed fact (debated), garbled input (misheard); 3 runs each
 ```
 
 ## 📸 Screenshots

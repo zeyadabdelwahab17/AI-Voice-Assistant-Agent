@@ -76,6 +76,20 @@ check("8d: refusal is narrow (never for unclear/misheard input)",
 check("prompt: garbled input -> say misheard, repeat it, ask to repeat or type (no refusal)",
       all(x in llm.SYSTEM_PROMPT for x in ("do not refuse", "repeat what you heard", "say it again or type it",
                                            "ممكن ماسمعتكش كويس", "ممكن تعيدها أو تكتبها")))
+P = llm.SYSTEM_PROMPT
+check("prompt: no internet -> recent events/scores/news/prices = 'no up-to-date information'",
+      all(x in P for x in ("no internet access", "match results", "goal scorers", "live scores", "news", "prices",
+                           "after your cutoff", "don't have up-to-date", "in the user's language")))
+check("prompt: never invent names, numbers, dates, scores", "Never invent names, numbers, dates, scores" in P)
+check("prompt: disputed facts -> say it's debated, not one side as fact",
+      "start by saying it is debated" in P and "don't present one side as settled" in P)
+check("prompt: general knowledge still answered normally (not 'recent')", "is not 'recent': answer it normally" in P)
+check("prompt: misheard only for truly incoherent input",
+      "ONLY when the words don't form a meaningful question" in P and "A clear question is never 'misheard'" in P
+      and all(x in P for x in ("hard, niche, about recent events", "changes the topic", "misspelled name"))
+      and "doesn't fit the conversation" not in P)
+check("prompt: no test-specific hacks (no test topics/answers in the prompt)",
+      not any(x in P for x in ("Zamalek", "الزمالك", "مولودية", "Nile", "Amazon", "river", "تبعو")))
 check("prompt: Arabic replies short and natural to Egyptians",
       "natural to Egyptians" in llm.SYSTEM_PROMPT and "1-3 short sentences" in llm.SYSTEM_PROMPT)
 
