@@ -179,22 +179,25 @@ with mock.patch("requests.post", return_value=fake_response(404)):
 # --- Groq chat ---
 with mock.patch.object(config, "groq_key", return_value=FAKE_KEY):
     ok = fake_response(200, {"choices": [{"message": {"content": " Cairo. "}}]})
-    with mock.patch("requests.post", return_value=ok) as post:
+    with mock.patch("groq_http._send", return_value=ok) as post:
         ans, status, _ = llm.get_llm_response("Capital of Egypt?", [("hi", "hello")], mode="demo")
         sent = post.call_args.kwargs["json"]
         check("Groq answer returned", ans == "Cairo." and status == "success")
         check("Groq call uses openai/gpt-oss-20b", sent["model"] == "openai/gpt-oss-20b")
         check("Groq call includes memory", sent["messages"][1]["content"] == "hi")
+        check("perf: max_completion_tokens 300, reasoning_effort low, no reasoning text returned",
+              sent.get("max_completion_tokens") == 300 and sent.get("reasoning_effort") == "low"
+              and sent.get("include_reasoning") is False and "max_tokens" not in sent)
 
     for code in (429, 500):
-        with mock.patch("requests.post", return_value=fake_response(code)):
+        with mock.patch("groq_http._send", return_value=fake_response(code)):
             try:
                 llm.chat_groq([], "ما هي عاصمة مصر؟")
                 check(f"Groq {code} raises", False)
             except llm.LLMError as e:
                 check(f"Groq {code} -> friendly Arabic message, no key", llm.is_arabic(str(e)) and FAKE_KEY not in str(e))
 
-    with mock.patch("requests.post", side_effect=requests.exceptions.ConnectTimeout("http://x?key=" + FAKE_KEY)):
+    with mock.patch("groq_http._send", side_effect=requests.exceptions.ConnectTimeout("http://x?key=" + FAKE_KEY)):
         try:
             llm.chat_groq([], "hi")
         except llm.LLMError as e:
@@ -204,7 +207,7 @@ with mock.patch.object(config, "groq_key", return_value=FAKE_KEY):
     leak = requests.exceptions.ConnectionError(
         "HTTPSConnectionPool(host='api.groq.com') headers={'Authorization': 'Bearer " + FAKE_KEY + "'}")
     for fn, args in ((llm.chat_groq, ([], "hi")), (speech_input.transcribe_groq, (make_wav(1),))):
-        with mock.patch("requests.post", side_effect=leak):
+        with mock.patch("groq_http._send", side_effect=leak):
             try:
                 fn(*args)
             except (llm.LLMError, speech_input.STTError) as e:
@@ -212,12 +215,12 @@ with mock.patch.object(config, "groq_key", return_value=FAKE_KEY):
                 check(f"8e: {fn.__name__} error hides key/headers/host",
                       FAKE_KEY not in msg and "Bearer" not in msg and "Authorization" not in msg and "api.groq.com" not in msg)
     bad = fake_response(200); bad.json.side_effect = ValueError("<html>bad gateway</html>")
-    with mock.patch("requests.post", return_value=bad):
+    with mock.patch("groq_http._send", return_value=bad):
         try:
             speech_input.transcribe_groq(make_wav(1))
         except speech_input.STTError as e:
             check("8e: malformed Whisper body -> fixed message", "bad gateway" not in str(e))
-    with mock.patch("requests.post", side_effect=AssertionError("Groq called")) as post:
+    with mock.patch("groq_http._send", side_effect=AssertionError("Groq called")) as post:
         try:
             speech_input.transcribe_groq(b"x" * (config.MAX_AUDIO_BYTES + 1))
         except speech_input.STTError:
@@ -234,7 +237,7 @@ with mock.patch.object(config, "groq_key", return_value=FAKE_KEY):
             check("forbidden model refused", True)
 
     # --- Groq Whisper ---
-    with mock.patch("requests.post", return_value=fake_response(200, {"text": " مرحبا "})) as post:
+    with mock.patch("groq_http._send", return_value=fake_response(200, {"text": " مرحبا "})) as post:
         text = speech_input.transcribe_groq(make_wav(2))
         check("Whisper transcript returned", text == "مرحبا")
         check("Whisper uses turbo model, no forced language",
@@ -284,21 +287,21 @@ check("script: mixed Arabic text does not match en", not speech_input.script_mat
 with mock.patch.object(config, "groq_key", return_value=FAKE_KEY):
     # Auto, detected ar/en -> single call, no language forced
     post, sent = fake_whisper({None: wj("What is the capital of Egypt?", "english", -0.2)})
-    with mock.patch("requests.post", side_effect=post):
+    with mock.patch("groq_http._send", side_effect=post):
         t = speech_input.transcribe_ar_en(WAV, "auto", reserve_call=lambda: check("no retry reserve", False))
     check("auto + English detected -> 1 call, no retry", sent == [None] and t["language"] == "en" and t["calls"] == 1)
 
     # Selector forces the language: exactly one call with language=ar / en
     for code in ("ar", "en"):
         post, sent = fake_whisper(ICELANDIC_BUG)
-        with mock.patch("requests.post", side_effect=post):
+        with mock.patch("groq_http._send", side_effect=post):
             t = speech_input.transcribe_ar_en(WAV, code)
         check(f"selector {code}: one call with language={code}", sent == [code] and t["language"] == code)
 
     # Auto, Icelandic detected -> retries ar and en, picks Arabic
     post, sent = fake_whisper(ICELANDIC_BUG)
     reserved = []
-    with mock.patch("requests.post", side_effect=post):
+    with mock.patch("groq_http._send", side_effect=post):
         t = speech_input.transcribe_ar_en(WAV, "auto", reserve_call=lambda: reserved.append(1) or True)
     check("auto + Icelandic -> retries with ar and en", sent == [None, "ar", "en"])
     check("auto + Icelandic -> picks Arabic transcript", t["language"] == "ar" and t["text"] == "ايه هي عاصمة اسطنبول")
@@ -308,7 +311,7 @@ with mock.patch.object(config, "groq_key", return_value=FAKE_KEY):
     post, sent = fake_whisper({None: wj("x", "icelandic", -2.0),
                                "ar": wj("ما هو الطقس", "arabic", -0.9),
                                "en": wj("What is the weather", "english", -0.2)})
-    with mock.patch("requests.post", side_effect=post):
+    with mock.patch("groq_http._send", side_effect=post):
         t = speech_input.transcribe_ar_en(WAV, "auto")
     check("fallback: higher avg_logprob wins (en)", t["language"] == "en")
 
@@ -316,13 +319,13 @@ with mock.patch.object(config, "groq_key", return_value=FAKE_KEY):
     post, sent = fake_whisper({None: wj("x", "welsh", -2.0),
                                "ar": wj("Ma huwa", "arabic", -0.1),
                                "en": wj("What is it", "english", -0.8)})
-    with mock.patch("requests.post", side_effect=post):
+    with mock.patch("groq_http._send", side_effect=post):
         t = speech_input.transcribe_ar_en(WAV, "auto")
     check("fallback: wrong-script candidate rejected even with better logprob", t["language"] == "en")
 
     # Daily cap reached during retry -> stop, no further Groq calls, limit message
     post, sent = fake_whisper(ICELANDIC_BUG)
-    with mock.patch("requests.post", side_effect=post):
+    with mock.patch("groq_http._send", side_effect=post):
         try:
             speech_input.transcribe_ar_en(WAV, "auto", reserve_call=lambda: False)
             check("cap during retry raises", False)
@@ -342,7 +345,7 @@ with mock.patch.object(config, "groq_key", return_value=FAKE_KEY):
         llm_calls.append(kw["json"])
         return fake_response(200, {"choices": [{"message": {"content": "عاصمة تركيا هي أنقرة."}}]})
     post, sent = fake_whisper(ICELANDIC_BUG)
-    with mock.patch("requests.post", side_effect=post_all):
+    with mock.patch("groq_http._send", side_effect=post_all):
         heard, answer, _ = pipeline.run_turn(WAV, "auto", [], counter, 150)
     msgs = llm_calls[0]["messages"]
     check("turn: answer returned once (one voice turn)", answer == "عاصمة تركيا هي أنقرة." and len(llm_calls) == 1)
@@ -361,6 +364,42 @@ check("reply lang: unknown language -> from script (ar)", llm.reply_language("م
 check("reply lang: unknown language -> from script (en)", llm.reply_language("Í hei ásimið", None) == "en")
 check("system prompt: Arabic or English only", "ONLY in Arabic or English" in llm.SYSTEM_PROMPT)
 check("English turn: LLM told English only", "English only" in llm.build_messages([], "hi", lang="en")[-2]["content"])
+
+# --- Groq HTTP: keep-alive, capped connect-only retries, server-side logging ---
+import groq_http
+import threading as _thr
+check("config: reasoning effort validated", [config._reasoning_effort(x) for x in ("low", "HIGH", "max", None)]
+      == ["low", "high", "low", "low"])
+check("config: completion tokens / retries clamped",
+      config._int_in("99999", 300, 50, 4096) == 4096 and config._int_in("x", 300, 50, 4096) == 300
+      and config._int_in("7", 1, 0, 2) == 2)
+with mock.patch.object(config, "groq_key", return_value=FAKE_KEY):
+    ok = fake_response(200, {"choices": [{"message": {"content": "hi"}}]})
+    for name, err, retries, want_calls in (
+        ("connect timeout retried once", requests.exceptions.ConnectTimeout("x"), 1, 2),
+        ("retries hard-capped at 2", requests.exceptions.ConnectTimeout("x"), 9, 3),
+        ("read timeout NOT retried (may have reached Groq)", requests.exceptions.ReadTimeout("x"), 1, 1),
+        ("retries disabled with 0", requests.exceptions.ConnectTimeout("x"), 0, 1)):
+        with mock.patch.object(config, "GROQ_CONNECT_RETRIES", retries),              mock.patch("groq_http._send", side_effect=err) as send,              mock.patch.object(groq_http.log, "warning") as warn:
+            try:
+                llm.chat_groq([], "hi")
+            except llm.LLMError:
+                pass
+            check(f"retry: {name} ({want_calls} calls)", send.call_count == want_calls)
+            logged = " ".join(str(c) for c in warn.call_args_list)
+            check(f"retry: {name} -> logged {want_calls - 1}x, no key/headers in log",
+                  warn.call_count == want_calls - 1 and FAKE_KEY not in logged and "Bearer" not in logged)
+    with mock.patch("groq_http._send", side_effect=[requests.exceptions.ConnectTimeout("x"), ok]) as send:
+        check("retry: succeeds on the second attempt", llm.chat_groq([], "hi") == "hi" and send.call_count == 2)
+    with mock.patch("groq_http._send", return_value=ok) as send:
+        llm.chat_groq([], "hi")
+        check("timeouts: short connect timeout, normal read timeout",
+              send.call_args.kwargs["timeout"] == (config.GROQ_CONNECT_TIMEOUT, config.REQUEST_TIMEOUT))
+same = groq_http._session() is groq_http._session()
+other = []
+_t = _thr.Thread(target=lambda: other.append(groq_http._session())); _t.start(); _t.join()
+check("keep-alive: one reused session per thread, separate across threads",
+      same and other[0] is not groq_http._session())
 
 # --- Vosk path ---
 with mock.patch.object(config, "VOSK_MODEL_PATH", "no/such/model"):
@@ -464,7 +503,7 @@ try:
 
         # Chip click = text turn: no Whisper, counts as a session turn and a daily-cap slot
         post, calls = fake_groq("عاصمة اليابان هي طوكيو.")
-        with mock.patch("requests.post", side_effect=post), mock.patch.object(config, "MAX_DAILY_TURNS", 1):
+        with mock.patch("groq_http._send", side_effect=post), mock.patch.object(config, "MAX_DAILY_TURNS", 1):
             at = new_app().run()
             at.button(key="ex_0").click().run()
             h = at.session_state["history"]
@@ -481,7 +520,7 @@ try:
 
         # After the first message the chips move into the dock's "Try asking" expander
         post, calls = fake_groq("Mount Everest.")
-        with mock.patch("requests.post", side_effect=post):
+        with mock.patch("groq_http._send", side_effect=post):
             at = new_app().run()
             at.button(key="ex_2").click().run()
             exp = at.expander
@@ -495,7 +534,7 @@ try:
 
         # Typed question: sanitized, counted
         post, calls = fake_groq("Hello!")
-        with mock.patch("requests.post", side_effect=post):
+        with mock.patch("groq_http._send", side_effect=post):
             at = new_app().run()
             at.chat_input[0].set_value("  hello ‮  world ").run()
             h = at.session_state["history"]
@@ -508,7 +547,7 @@ try:
         def post_capture(url, **kw):
             sent_q.append(kw["json"]["messages"][-1]["content"])
             return fake_response(200, {"choices": [{"message": {"content": "ok"}}]})
-        with mock.patch("requests.post", side_effect=post_capture):
+        with mock.patch("groq_http._send", side_effect=post_capture):
             at = new_app().run()
             at.chat_input[0].set_value("x" * (config.MAX_TEXT_CHARS + 50)).run()
             check("typed: over-long question never reaches the LLM above 300 chars",
@@ -516,7 +555,7 @@ try:
 
         # Blank typed question: refused, nothing counted, no Groq call
         post, calls = fake_groq()
-        with mock.patch("requests.post", side_effect=post):
+        with mock.patch("groq_http._send", side_effect=post):
             at = new_app().run()
             at.chat_input[0].set_value("   ").run()
             check("typed: blank refused, no call, no turn", not calls and at.session_state["turns_used"] == 0
@@ -524,7 +563,7 @@ try:
 
         # Session limit: the 10th turn closes chips, text box and recorder
         post, calls = fake_groq()
-        with mock.patch("requests.post", side_effect=post):
+        with mock.patch("groq_http._send", side_effect=post):
             at = new_app()
             at.session_state["turns_used"] = 9
             at.run()
@@ -546,7 +585,7 @@ try:
 
         # Global daily cap reached: message shown, no inputs, no Groq call possible.
         with mock.patch.object(config, "MAX_DAILY_TURNS", 0), \
-             mock.patch("requests.post", side_effect=AssertionError("Groq called")) as post:
+             mock.patch("groq_http._send", side_effect=AssertionError("Groq called")) as post:
             at2 = new_app().run()
             check("daily cap: shows today's-limit message",
                   any("The demo has reached today's limit. Please try again tomorrow." == i.value for i in at2.info))

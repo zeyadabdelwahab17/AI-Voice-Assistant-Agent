@@ -11,6 +11,7 @@ import wave
 import requests
 
 import config
+import groq_http
 
 
 DAILY_LIMIT_MSG = "The demo has reached today's limit. Please try again tomorrow."
@@ -131,13 +132,8 @@ def transcribe_whisper(audio_bytes, filename="audio.wav", language=None):
     if language:
         data["language"] = language
     try:
-        r = requests.post(
-            f"{config.GROQ_BASE_URL}/audio/transcriptions",
-            headers={"Authorization": f"Bearer {key}"},
-            files={"file": (filename, audio_bytes)},
-            data=data,
-            timeout=config.REQUEST_TIMEOUT,
-        )
+        r = groq_http.post("/audio/transcriptions", headers={"Authorization": f"Bearer {key}"},
+                           files={"file": (filename, audio_bytes)}, data=data)
     except requests.exceptions.RequestException:
         raise STTError("Speech recognition is unreachable right now. Please try again.")
     if r.status_code == 429:

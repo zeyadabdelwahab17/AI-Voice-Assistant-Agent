@@ -38,6 +38,26 @@ GROQ_LLM_MODEL = get("GROQ_LLM_MODEL", "openai/gpt-oss-20b")
 GROQ_STT_MODEL = get("GROQ_STT_MODEL", "whisper-large-v3-turbo")
 FORBIDDEN_GROQ_MODELS = {"qwen/qwen3.8-27b", "openai/gpt-oss-120b"}
 
+
+def _reasoning_effort(value):
+    value = (value or "low").strip().lower()
+    return value if value in ("low", "medium", "high") else "low"
+
+
+def _int_in(value, default, lo, hi):
+    try:
+        return max(lo, min(hi, int(float(value))))
+    except (TypeError, ValueError):
+        return default
+
+
+# gpt-oss is a reasoning model: keep thinking short for fast spoken answers (secrets-configurable)
+GROQ_REASONING_EFFORT = _reasoning_effort(get("GROQ_REASONING_EFFORT", "low"))
+# includes reasoning tokens; 300 is plenty for a 1-3 sentence answer (live: 7-31 reasoning tokens)
+GROQ_MAX_COMPLETION_TOKENS = _int_in(get("GROQ_MAX_COMPLETION_TOKENS", "300"), 300, 50, 4096)
+GROQ_CONNECT_TIMEOUT = _int_in(get("GROQ_CONNECT_TIMEOUT", "5"), 5, 1, 30)   # seconds
+GROQ_CONNECT_RETRIES = _int_in(get("GROQ_CONNECT_RETRIES", "1"), 1, 0, 2)    # hard cap 2
+
 MEMORY_TURNS = 5
 MAX_TURNS = int(get("MAX_TURNS", "10"))
 MAX_RECORD_SECONDS = float(get("MAX_RECORD_SECONDS", "30"))
