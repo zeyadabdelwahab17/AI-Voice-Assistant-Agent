@@ -3,7 +3,7 @@
 ## Goal
 A bilingual (English + Arabic) voice assistant in Streamlit, with two modes picked by env var `ASSISTANT_MODE`:
 - **local** (default): fully offline. Vosk (speech-to-text) + Ollama (LLM) + pyttsx3 (voice) + SQLite memory.
-- **demo**: public cloud demo on Streamlit Community Cloud. Browser mic (`st.audio_input`) → Groq Whisper → Groq LLM → browser speech synthesis. Memory = last 5 turns in `st.session_state`.
+- **demo**: public cloud demo on Streamlit Community Cloud. Browser mic (`st.chat_input` with `accept_audio`, pinned in an `st.bottom` dock) → Groq Whisper → Groq LLM → browser speech synthesis. Memory = last 5 turns in `st.session_state`.
 
 ## Hard rules
 1. **Free only, no card.** Only free tiers and free hosting (Ollama, Vosk, Groq free tier, Streamlit Community Cloud). No paid API and no service that asks for a credit card.
@@ -21,7 +21,7 @@ A bilingual (English + Arabic) voice assistant in Streamlit, with two modes pick
 10. After code changes run `python tests/test_offline.py` (no network, no key needed).
 
 ## Layout
-- `main.py`: Streamlit entrypoint, picks the mode; demo page layout ("Studio" design)
+- `main.py`: Streamlit entrypoint, picks the mode; demo page layout ("Studio" design): header → conversation (welcome chips when empty) → bottom dock (pills, turns left, Try-asking expander, chat input)
 - `ui_static.py`: static CSS/HTML constants (header, footer, sidebar text, example questions)
 - `pipeline.py`: voice turn (Whisper + ar/en fallback → LLM) and typed turn (LLM only), with timings
 - `.streamlit/config.toml`: dark theme (accent #7C5CFF) and hidden error details

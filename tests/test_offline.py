@@ -76,8 +76,19 @@ check("Arabic detected", llm.is_arabic("ما هي عاصمة مصر؟"))
 check("English not Arabic", not llm.is_arabic("What is the capital of Egypt?"))
 check("browser TTS prefers ar-EG then ar for Arabic", '"prefs": ["ar-EG", "ar"]' in speech_output.browser_tts_html("مرحبا"))
 check("browser TTS prefers en-US then en for English", '"prefs": ["en-US", "en"]' in speech_output.browser_tts_html("Hello"))
-check("Arabic no-voice note text", "No Arabic voice in this browser. Try Microsoft Edge for Arabic speech."
-      in speech_output.browser_tts_html("مرحبا"))
+import ui_static
+check("no-voice: full Arabic notice is the single static notice",
+      "No Arabic voice in this browser. Try Microsoft Edge for Arabic speech." in ui_static.NO_AR_VOICE_NOTICE
+      and "Try Microsoft Edge" not in speech_output.browser_tts_html("مرحبا"))
+check("no-voice: reply button gets a short tooltip state instead",
+      '"note": "No Arabic voice in this browser"' in speech_output.browser_tts_html("مرحبا")
+      and "btn.title = t" in speech_output.browser_tts_html("مرحبا"))
+check("no-voice notice: dismissible, once per tab, hides itself when an Arabic voice exists",
+      "sessionStorage" in ui_static.NO_AR_VOICE_NOTICE and 'id="x"' in ui_static.NO_AR_VOICE_NOTICE
+      and "startsWith(\"ar\")" in ui_static.NO_AR_VOICE_NOTICE)
+check("header: 5-bar sound-wave, respects prefers-reduced-motion",
+      ui_static.HEADER.count("<i></i>") == 5 and "prefers-reduced-motion: reduce" in ui_static.CSS
+      and "@keyframes va-bar" in ui_static.CSS)
 
 # --- XSS (8b): model/transcript text injected into the speech widget is encoded ---
 evil = 'Hi <img src=x onerror=alert(1)> "quote" </script><script>alert(2)</script> & \u2028'
@@ -395,11 +406,12 @@ is_ui_const = lambda a: isinstance(a, ast.Attribute) and getattr(a.value, "id", 
 is_tts_call = lambda a: isinstance(a, ast.Call) and getattr(a.func, "id", "") == "browser_tts_html"
 check("static HTML: every unsafe_allow_html arg is a ui_static CONSTANT",
       unsafe_args and all(is_ui_const(a) for a in unsafe_args))
-check("static HTML: iframe/html only render the encoded speech widget",
-      frame_args and all(is_tts_call(a) for _, a in frame_args))
-import ui_static
+check("static HTML: iframe/html only render the encoded speech widget or a ui_static constant",
+      frame_args and all(is_tts_call(a) or is_ui_const(a) for _, a in frame_args))
+import re as _re2
 check("static HTML: ui_static constants have no format placeholders",
-      all("{}" not in v and "%s" not in v for k, v in vars(ui_static).items() if k.isupper() and isinstance(v, str)))
+      all(not _re2.search(r"\{[A-Za-z_]\w*\}|%s|%\(", v)
+          for k, v in vars(ui_static).items() if k.isupper() and isinstance(v, str)))
 
 # --- UI (Streamlit AppTest) ---
 try:
@@ -431,7 +443,7 @@ try:
 
         at = new_app().run()
         check("demo UI renders without exception", not at.exception)
-        check("demo UI shows turns counter", any("10 of 10 turns left" in c.value for c in at.caption))
+        check("demo UI shows turns counter", any("10/10 turns left" in c.value for c in at.caption))
         check("demo UI: language pills Auto/العربية/English, default Auto",
               len(at.segmented_control) == 1
               and list(at.segmented_control[0].options) == ["Auto", "العربية", "English"]
@@ -439,7 +451,11 @@ try:
         check("demo UI: 4 example chips (2 Arabic, 2 English)",
               [at.button(key=f"ex_{i}").label for i in range(4)] == ui_static.EXAMPLES
               and sum(llm.is_arabic(x) for x in ui_static.EXAMPLES) == 2)
-        check("demo UI: typed input label", at.text_input[0].label == "Or type your question / أو اكتب سؤالك")
+        check("demo UI: one chat input (voice + text) in the bottom dock, placeholder bilingual",
+              len(at.chat_input) == 1 and at.chat_input[0].placeholder == ui_static.INPUT_PLACEHOLDER
+              and llm.is_arabic(ui_static.INPUT_PLACEHOLDER))
+        check("demo UI: empty state shows chips as a welcome block, no 'Try asking' expander",
+              not at.expander and len([b for b in at.button if b.key and b.key.startswith("ex_")]) == 4)
         check("demo UI: sidebar progress, auto-play on, speed 1.0",
               len(at.sidebar.get("progress")) == 1 and at.toggle[0].value is True and at.slider[0].value == 1.0
               and (at.slider[0].min, at.slider[0].max) == (0.8, 1.3))
@@ -457,32 +473,54 @@ try:
             check("chip: uses a session turn", at.session_state["turns_used"] == 1)
             check("chip: stored as typed, Arabic", h[0]["stt_ms"] is None and h[0]["lang"] == "ar")
             check("chip: reply caption shows AR + typed", any("AR" in c.value and "typed" in c.value for c in at.caption))
+            check("chip: Arabic reply -> the single no-Arabic-voice notice is rendered",
+                  any("No Arabic voice" in str(getattr(e, "proto", "")) for e in at.get("iframe")))
             check("chip: uses the global daily cap (limit 1 -> now closed)",
                   any(i.value == speech_input.DAILY_LIMIT_MSG for i in at.info)
                   and not any(b.key and b.key.startswith("ex_") for b in at.button))
+
+        # After the first message the chips move into the dock's "Try asking" expander
+        post, calls = fake_groq("Mount Everest.")
+        with mock.patch("requests.post", side_effect=post):
+            at = new_app().run()
+            at.button(key="ex_2").click().run()
+            exp = at.expander
+            check("after first message: chips collapse into the dock's 'Try asking' expander",
+                  len(exp) == 1 and "Try asking" in exp[0].label
+                  and len([b for b in exp[0].button if b.key and b.key.startswith("ex_")]) == 4)
+            check("English-only chat: no Arabic-voice notice",
+                  not any("No Arabic voice" in str(getattr(e, "proto", "")) for e in at.get("iframe")))
+            check("reply row: play button and meta in one row",
+                  any("EN" in c.value and "typed" in c.value for c in at.caption))
 
         # Typed question: sanitized, counted
         post, calls = fake_groq("Hello!")
         with mock.patch("requests.post", side_effect=post):
             at = new_app().run()
-            at.text_input[0].input("  hello ‮  world ")
-            at.button(key="FormSubmitter:typed-Send").click().run()
+            at.chat_input[0].set_value("  hello ‮  world ").run()
             h = at.session_state["history"]
             check("typed: sanitized question stored", len(h) == 1 and h[0]["q"] == "hello world")
             check("typed: counts a session turn, English tag", at.session_state["turns_used"] == 1 and h[0]["lang"] == "en")
 
-        # Too long / empty typed question: refused, nothing counted, no Groq call
+        # Too long typed question: Streamlit trims it to max_chars; nothing over the limit reaches the LLM
+        sent_q = []
+
+        def post_capture(url, **kw):
+            sent_q.append(kw["json"]["messages"][-1]["content"])
+            return fake_response(200, {"choices": [{"message": {"content": "ok"}}]})
+        with mock.patch("requests.post", side_effect=post_capture):
+            at = new_app().run()
+            at.chat_input[0].set_value("x" * (config.MAX_TEXT_CHARS + 50)).run()
+            check("typed: over-long question never reaches the LLM above 300 chars",
+                  all(len(q) <= config.MAX_TEXT_CHARS for q in sent_q))
+
+        # Blank typed question: refused, nothing counted, no Groq call
         post, calls = fake_groq()
         with mock.patch("requests.post", side_effect=post):
             at = new_app().run()
-            at.text_input[0].input("x" * (config.MAX_TEXT_CHARS + 1))
-            at.button(key="FormSubmitter:typed-Send").click().run()
-            check("typed: >300 chars refused, no call, no turn",
-                  not calls and at.session_state["turns_used"] == 0
-                  and any(("too long" in w.value or "type a question" in w.value) for w in at.warning))
-            # (Streamlit drops a value over max_chars itself; limits.clean_text is the second check, tested above)
-            at.button(key="FormSubmitter:typed-Send").click().run()
-            check("typed: empty refused, no call", not calls and at.session_state["turns_used"] == 0)
+            at.chat_input[0].set_value("   ").run()
+            check("typed: blank refused, no call, no turn", not calls and at.session_state["turns_used"] == 0
+                  and any("type a question" in w.value for w in at.warning))
 
         # Session limit: the 10th turn closes chips, text box and recorder
         post, calls = fake_groq()
@@ -493,7 +531,7 @@ try:
             at.button(key="ex_2").click().run()
             check("limit: 10th turn allowed", at.session_state["turns_used"] == 10 and len(calls) == 1)
             check("limit: then chips, text box and recorder are gone",
-                  any("used all 10" in i.value for i in at.info) and not at.text_input
+                  any("used all 10" in i.value for i in at.info) and not at.chat_input
                   and not any(b.key and b.key.startswith("ex_") for b in at.button) and not at.segmented_control)
 
         # New conversation clears chat + memory but NOT the turn counter
@@ -504,7 +542,7 @@ try:
         at.button(key="new_conv").click().run()
         check("new conversation: chat cleared, counter kept",
               at.session_state["history"] == [] and at.session_state["turns_used"] == 2
-              and any("8 of 10 turns left" in c.value for c in at.caption))
+              and any("8/10 turns left" in c.value for c in at.caption))
 
         # Global daily cap reached: message shown, no inputs, no Groq call possible.
         with mock.patch.object(config, "MAX_DAILY_TURNS", 0), \
