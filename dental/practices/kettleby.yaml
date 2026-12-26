@@ -1,0 +1,56 @@
+# FICTIONAL demo practice. Every name, address and number here is made up.
+# Phone numbers use Ofcom's ranges reserved for TV/drama (01632 960xxx, 07700 900xxx).
+id: kettleby
+name: Kettleby Smile Studio
+address: 3 Harbour Row, Port Haverly (a fictional town)
+phone: "01632 960 482"
+
+slot_minutes: 15
+opening_hours:
+  mon: ["08:00", "18:00"]
+  tue: ["08:00", "18:00"]
+  wed: ["08:00", "18:00"]
+  thu: ["08:00", "18:00"]
+  fri: ["08:00", "14:00"]
+  sat: ["09:00", "12:00"]
+  sun: closed
+# no lunch closure
+
+clinicians:
+  - {name: Dr Amira Hassan, role: dentist, days: [mon, tue, wed, thu, fri, sat]}
+  - {name: Dr Tom Okafor, role: dentist, days: [mon, tue, wed, thu]}
+  - {name: Priya Nair, role: hygienist, days: [tue, thu, sat]}
+
+services:
+  - {name: Check-up, minutes: 15, role: dentist, price: "£35"}
+  - {name: New patient exam, minutes: 45, role: dentist, price: "£65"}
+  - {name: Hygiene clean, minutes: 30, role: hygienist, price: "£55"}
+  - {name: Filling, minutes: 30, role: dentist, price: "from £90"}
+  - {name: Emergency appointment, minutes: 15, role: dentist, price: "£45"}
+  - {name: Whitening consultation, minutes: 15, role: dentist, price: "free"}
+price_notes: Demo prices for a fictional, private-only practice. We don't offer NHS treatment.
+
+policies:
+  cancellation: We need 48 hours' notice to cancel or move. Late cancellations lose their £25 booking deposit.
+  new_patients: New patients book a New patient exam first. A £25 deposit is taken when booking and comes off the bill.
+  payment: We take card, contactless and Apple Pay, and offer 0% finance on treatment over £500.
+
+faqs:
+  - q: Is there parking?
+    a: There's no private parking, but the Harbour Row pay-and-display car park is two minutes' walk away.
+  - q: Do you open on Saturdays?
+    a: Yes, Saturday mornings from 9 to 12, mainly for check-ups and hygiene cleans.
+  - q: Do you do Invisalign?
+    a: We don't offer aligners at the moment; our dentists can refer you to a local orthodontist.
+
+demo_patient:
+  name: Sophie Turner-Webb
+  phone: "07700 900321"
+  service: Hygiene clean
+  day_index: 1
+  time: "11:00"
+
+diary:
+  working_days: 5
+  prebooked_share: 0.5
+  seed: 11

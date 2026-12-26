@@ -10,5 +10,5 @@ venv/
 # Real voice recordings (private, never commit)
 test_audio/real/
 
-# Dental demo diary (rebuilt automatically)
-dental/diary.db
+# Dental demo diaries (rebuilt automatically from dental/practices/*.yaml)
+dental/data/

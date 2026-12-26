@@ -1,7 +1,7 @@
-"""Practice diary: a tiny SQLite file with clinicians, 30-minute slots and handover notes.
+"""Practice diary: one SQLite file per practice (dental/data/<id>.db), built from its settings file.
 
-Every rule (slot exists, is free, caller owns the booking) is enforced here in Python, so the LLM
-can only ask for things; it can never write the diary directly.
+Every rule (slot exists, is free, fits the service length, caller owns the booking) is enforced here
+in Python, so the LLM can only ask for things; it can never write the diary directly.
 """
 import datetime as dt
 import os
@@ -9,83 +9,138 @@ import random
 import re
 import sqlite3
 
-DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "diary.db")
+from dental.practices import DAYS
 
-CLINICIANS = [
-    ("Dr Sarah Patel", "dentist"),
-    ("Dr James Whitfield", "dentist"),
-    ("Emma Clarke", "hygienist"),
-]
-TIMES = [f"{h:02d}:{m:02d}" for h in range(9, 17) for m in (0, 30) if h != 13]  # lunch 13:00-14:00
-WORKING_DAYS = 5
-TAKEN = "(existing patient)"   # placeholder for slots that were already booked before the demo
-
-# Demo patient with an existing appointment, for the "move" / "cancel" part of the call.
-# 07700 900xxx is Ofcom's range reserved for drama, so it is never a real number.
-DEMO_PATIENT = ("John Smith", "07700900123", "check-up")
+TAKEN = "(existing patient)"   # anonymous placeholder bookings made when the diary is built
 
 
 class DiaryError(Exception):
     """A message that is safe to hand back to the model (and to the caller)."""
 
 
-def working_days(start, n=WORKING_DAYS):
+# ---------- building the diary from the practice file ----------
+def connect(practice):
+    os.makedirs(os.path.dirname(practice.db_path), exist_ok=True)
+    con = sqlite3.connect(practice.db_path)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def _hhmm(minutes):
+    return f"{minutes // 60:02d}:{minutes % 60:02d}"
+
+
+def _mins(hhmm):
+    return int(hhmm[:2]) * 60 + int(hhmm[3:5])
+
+
+def works(clinician, day):
+    return DAYS[day.weekday()] in clinician["days"]
+
+
+def slot_times(practice, day):
+    """Slot start times ('HH:MM') on `day` from the opening hours, skipping lunch. [] when closed."""
+    hours = practice.hours(DAYS[day.weekday()])
+    if not hours:
+        return []
+    open_, close, lunch = hours
+    out = []
+    for m in range(open_, close - practice.slot + 1, practice.slot):
+        if lunch and m < lunch[1] and m + practice.slot > lunch[0]:
+            continue
+        out.append(_hhmm(m))
+    return out
+
+
+def open_days(practice, start, n=None):
+    n = n or int(practice.data.get("diary", {}).get("working_days", 5))
     days, d = [], start
-    while len(days) < n:
-        if d.weekday() < 5:
+    while len(days) < n and d < start + dt.timedelta(days=60):
+        if slot_times(practice, d) and any(works(c, d) for c in practice.clinicians):
             days.append(d)
         d += dt.timedelta(days=1)
     return days
 
 
-def connect(path=None):
-    con = sqlite3.connect(path or DB_PATH)
-    con.row_factory = sqlite3.Row
-    return con
+SCHEMA = """
+DROP TABLE IF EXISTS slots; DROP TABLE IF EXISTS appointments; DROP TABLE IF EXISTS clinicians;
+DROP TABLE IF EXISTS handovers;
+CREATE TABLE clinicians (id INTEGER PRIMARY KEY, name TEXT UNIQUE, role TEXT);
+CREATE TABLE appointments (id INTEGER PRIMARY KEY, patient TEXT, phone TEXT, service TEXT,
+                           clinician_id INTEGER, start TEXT, minutes INTEGER,
+                           status TEXT DEFAULT 'booked', booked_by_ai INTEGER DEFAULT 0);
+CREATE TABLE slots (id INTEGER PRIMARY KEY, clinician_id INTEGER, start TEXT, appointment_id INTEGER,
+                    UNIQUE (clinician_id, start));
+CREATE TABLE handovers (id INTEGER PRIMARY KEY, created TEXT, caller TEXT, phone TEXT, summary TEXT);
+"""
 
 
-def reset(path=None, today=None, seed=7):
-    """(Re)build the diary: the next 5 working days from `today`, about 45 % already booked."""
+def reset(practice, today=None):
+    """(Re)build this practice's diary: open days from `today`, part already taken, plus the demo patient."""
     today = today or dt.date.today()
-    con = connect(path)
-    with con:
-        con.executescript("""
-            DROP TABLE IF EXISTS slots; DROP TABLE IF EXISTS clinicians; DROP TABLE IF EXISTS handovers;
-            CREATE TABLE clinicians (id INTEGER PRIMARY KEY, name TEXT UNIQUE, role TEXT);
-            CREATE TABLE slots (id INTEGER PRIMARY KEY, clinician_id INTEGER, start TEXT,
-                                patient TEXT, phone TEXT, reason TEXT, booked_by_ai INTEGER DEFAULT 0,
-                                UNIQUE (clinician_id, start));
-            CREATE TABLE handovers (id INTEGER PRIMARY KEY, created TEXT, caller TEXT, phone TEXT, summary TEXT);
-        """)
-        con.executemany("INSERT INTO clinicians (name, role) VALUES (?, ?)", CLINICIANS)
-        rng = random.Random(seed)
-        for cid in range(1, len(CLINICIANS) + 1):
-            for day in working_days(today):
-                for t in TIMES:
-                    taken = rng.random() < 0.45
-                    con.execute("INSERT INTO slots (clinician_id, start, patient) VALUES (?, ?, ?)",
-                                (cid, f"{day.isoformat()} {t}", TAKEN if taken else None))
-        name, phone, reason = DEMO_PATIENT
-        demo_day = working_days(today)[1].isoformat()
-        con.execute("UPDATE slots SET patient=?, phone=?, reason=? WHERE clinician_id=1 AND start=?",
-                    (name, phone, reason, f"{demo_day} 10:30"))
-    con.close()
+    settings = practice.data.get("diary", {})
+    rng = random.Random(settings.get("seed", 7))
+    share = float(settings.get("prebooked_share", 0.45))
+    days = open_days(practice, today)
+    con = connect(practice)
+    try:
+        with con:
+            con.executescript(SCHEMA)
+            con.executemany("INSERT INTO clinicians (name, role) VALUES (?, ?)",
+                            [(c["name"], c["role"]) for c in practice.clinicians])
+            for cid, c in enumerate(practice.clinicians, start=1):
+                for day in days:
+                    if works(c, day):
+                        con.executemany("INSERT INTO slots (clinician_id, start) VALUES (?, ?)",
+                                        [(cid, f"{day.isoformat()} {t}") for t in slot_times(practice, day)])
+            _seed_demo_patient(con, practice, days)
+            free = con.execute("SELECT id, clinician_id, start FROM slots WHERE appointment_id IS NULL "
+                               "ORDER BY id").fetchall()
+            for s in free:
+                if rng.random() < share:
+                    cur = con.execute("INSERT INTO appointments (patient, clinician_id, start, minutes) "
+                                      "VALUES (?, ?, ?, ?)", (TAKEN, s["clinician_id"], s["start"], practice.slot))
+                    con.execute("UPDATE slots SET appointment_id=? WHERE id=?", (cur.lastrowid, s["id"]))
+    finally:
+        con.close()
 
 
-def ensure(path=None, today=None):
-    """Create the diary if missing, or rebuild it when its week has passed."""
+def _seed_demo_patient(con, practice, days):
+    dp = practice.data["demo_patient"]
+    service = practice.service(dp["service"])
+    idx = min(int(dp.get("day_index", 1)), len(days) - 1)
+    for day, (cid, c) in ((d, x) for d in days[idx:] + days[:idx]          # first day a matching
+                          for x in enumerate(practice.clinicians, start=1)):  # clinician works
+        if c["role"] == service["role"] and works(c, day):
+            start = f"{day.isoformat()} {dp.get('time', '10:00')}"
+            starts = _run(practice, start, service["minutes"])
+            got = con.execute(f"SELECT COUNT(*) FROM slots WHERE clinician_id=? AND start IN "
+                              f"({','.join('?' * len(starts))})", [cid, *starts]).fetchone()[0]
+            if got == len(starts):
+                cur = con.execute("INSERT INTO appointments (patient, phone, service, clinician_id, start, minutes) "
+                                  "VALUES (?, ?, ?, ?, ?, ?)", (dp["name"], norm_phone(dp["phone"]),
+                                                                service["name"], cid, start, service["minutes"]))
+                con.execute(f"UPDATE slots SET appointment_id=? WHERE clinician_id=? AND start IN "
+                            f"({','.join('?' * len(starts))})", [cur.lastrowid, cid, *starts])
+                return
+
+
+def ensure(practice, today=None):
+    """Create the diary if missing; rebuild it when its days have passed or the practice file changed."""
     today = today or dt.date.today()
-    p = path or DB_PATH
-    if os.path.exists(p):
-        con = connect(p)
+    if os.path.exists(practice.db_path):
+        con = connect(practice)
         try:
             last = con.execute("SELECT MAX(start) FROM slots").fetchone()[0]
+            names = [r[0] for r in con.execute("SELECT name FROM clinicians ORDER BY id")]
+            con.execute("SELECT 1 FROM appointments LIMIT 1")
         except sqlite3.Error:
-            last = None
-        con.close()
-        if last and last[:10] >= today.isoformat():
+            last, names = None, []
+        finally:
+            con.close()
+        if last and last[:10] >= today.isoformat() and names == [c["name"] for c in practice.clinicians]:
             return
-    reset(p, today)
+    reset(practice, today)
 
 
 # ---------- helpers ----------
@@ -93,8 +148,7 @@ def spoken(start):
     """'2026-12-18 09:30' -> 'Friday 18 December at 9:30am'."""
     d = dt.datetime.strptime(start, "%Y-%m-%d %H:%M")
     h = d.hour % 12 or 12
-    ampm = "am" if d.hour < 12 else "pm"
-    return f"{d:%A} {d.day} {d:%B} at {h}:{d:%M}{ampm}"
+    return f"{d:%A} {d.day} {d:%B} at {h}:{d:%M}{'am' if d.hour < 12 else 'pm'}"
 
 
 def norm_phone(phone):
@@ -102,10 +156,6 @@ def norm_phone(phone):
     if digits.startswith("44") and len(digits) == 12:
         digits = "0" + digits[2:]
     return digits
-
-
-def _valid_phone(digits):
-    return 10 <= len(digits) <= 11
 
 
 def _date(value):
@@ -122,21 +172,38 @@ def _time(value):
     return f"{int(m.group(1)):02d}:{m.group(2)}"
 
 
-def _clinician(con, name):
-    """Match 'Patel', 'dr patel', 'the hygienist'... Returns a row or raises DiaryError."""
+def _future(start, now):
+    if start <= now.strftime("%Y-%m-%d %H:%M"):
+        raise DiaryError("That time has already passed.")
+
+
+def _run(practice, start, minutes):
+    """Slot starts covered by an appointment of `minutes` beginning at `start`."""
+    day, t = start[:10], _mins(start[11:16])
+    return [f"{day} {_hhmm(t + i * practice.slot)}" for i in range(max(1, minutes // practice.slot))]
+
+
+def _service(practice, name):
+    s = practice.service(name)
+    if not s:
+        raise DiaryError(f"Unknown service '{name}'. Services: {', '.join(x['name'] for x in practice.services)}.")
+    return s
+
+
+def _clinician(con, name, role=None):
     q = re.sub(r"\b(dr|doctor|mr|mrs|ms|miss)\b\.?", "", str(name or "").lower()).strip()
-    rows = con.execute("SELECT * FROM clinicians").fetchall()
+    rows = con.execute("SELECT * FROM clinicians ORDER BY id").fetchall()
     hits = [r for r in rows if q and (q in r["name"].lower() or q == r["role"])]
     if len(hits) != 1:
-        names = ", ".join(f"{r['name']} ({r['role']})" for r in rows)
-        raise DiaryError(f"Unknown clinician '{name}'. The clinicians are: {names}.")
+        raise DiaryError(f"Unknown clinician '{name}'. The clinicians are: "
+                         f"{', '.join(r['name'] + ' (' + r['role'] + ')' for r in rows)}.")
+    if role and hits[0]["role"] != role:
+        raise DiaryError(f"{hits[0]['name']} is a {hits[0]['role']}; that service needs a {role}.")
     return hits[0]
 
 
 def _names_match(a, b):
-    ta = set(re.findall(r"[a-z]+", str(a).lower()))
-    tb = set(re.findall(r"[a-z]+", str(b).lower()))
-    return bool(ta & tb)
+    return bool(set(re.findall(r"[a-z]+", str(a).lower())) & set(re.findall(r"[a-z]+", str(b).lower())))
 
 
 def diary_range(con):
@@ -144,140 +211,149 @@ def diary_range(con):
     return lo[:10], hi[:10]
 
 
+def _take(con, practice, appointment_id, cid, start, minutes):
+    """Attach the slots for this appointment, all or nothing. Call inside `with con:` (rolls back on error)."""
+    starts = _run(practice, start, minutes)
+    cur = con.execute(f"UPDATE slots SET appointment_id=? WHERE clinician_id=? AND appointment_id IS NULL "
+                      f"AND start IN ({','.join('?' * len(starts))})", [appointment_id, cid, *starts])
+    if cur.rowcount != len(starts):
+        raise DiaryError("That time isn't free for the full appointment length. Check availability first.")
+
+
 # ---------- tools the model can call ----------
-def list_clinicians(path=None):
-    con = connect(path)
-    rows = con.execute("SELECT name, role FROM clinicians").fetchall()
-    lo, hi = diary_range(con)
-    con.close()
-    return {"clinicians": [dict(r) for r in rows], "diary_open_from": lo, "diary_open_to": hi,
-            "hours": "Monday to Friday, 9am to 5pm, closed 1pm to 2pm for lunch, 30-minute appointments"}
-
-
-def check_availability(date=None, clinician=None, part_of_day=None, path=None, now=None, limit=5):
+def check_availability(practice, service, date=None, clinician=None, part_of_day=None, now=None, limit=5):
+    """Start times where the whole service fits with one clinician of the right role, earliest first."""
     now = now or dt.datetime.now()
-    con = connect(path)
+    s = _service(practice, service)
+    con = connect(practice)
     try:
         lo, hi = diary_range(con)
-        sql = ("SELECT s.start, c.name, c.role FROM slots s JOIN clinicians c ON c.id = s.clinician_id "
-               "WHERE s.patient IS NULL AND s.start > ?")
-        args = [now.strftime("%Y-%m-%d %H:%M")]
         if date:
             d = _date(date).isoformat()
             if not lo <= d <= hi:
                 return {"free_slots": [], "note": f"The diary is only open from {lo} to {hi}."}
-            sql += " AND substr(s.start, 1, 10) = ?"
-            args.append(d)
-        if clinician:
-            sql += " AND c.id = ?"
-            args.append(_clinician(con, clinician)["id"])
-        if part_of_day in ("morning", "afternoon"):
-            sql += " AND substr(s.start, 12, 5) " + ("< '13:00'" if part_of_day == "morning" else ">= '13:00'")
-        rows = con.execute(sql + " ORDER BY s.start, c.id LIMIT ?", args + [limit]).fetchall()
+        cids = ([_clinician(con, clinician, s["role"])["id"]] if clinician else
+                [r["id"] for r in con.execute("SELECT id FROM clinicians WHERE role=?", (s["role"],))])
+        names = {r["id"]: r["name"] for r in con.execute("SELECT id, name FROM clinicians")}
+        free = {(r["clinician_id"], r["start"]) for r in con.execute(
+            f"SELECT clinician_id, start FROM slots WHERE appointment_id IS NULL AND start > ? "
+            f"AND clinician_id IN ({','.join('?' * len(cids))})", [now.strftime("%Y-%m-%d %H:%M"), *cids])}
     finally:
         con.close()
-    slots = [{"date": r["start"][:10], "time": r["start"][11:], "clinician": r["name"],
-              "spoken": spoken(r["start"])} for r in rows]
-    return {"free_slots": slots} if slots else {"free_slots": [], "note": "No free slots match that request."}
+    gap = max(30, s["minutes"])               # spread the options instead of 9:00, 9:15, 9:30...
+    picked, last = [], {}
+    for cid, start in sorted(free, key=lambda x: (x[1], x[0])):
+        if date and start[:10] != d:
+            continue
+        if part_of_day == "morning" and start[11:] >= "12:00" or part_of_day == "afternoon" and start[11:] < "12:00":
+            continue
+        if not all((cid, x) in free for x in _run(practice, start, s["minutes"])):
+            continue
+        prev = last.get((cid, start[:10]))
+        if prev is not None and _mins(start[11:]) - prev < gap:
+            continue
+        last[(cid, start[:10])] = _mins(start[11:])
+        picked.append({"date": start[:10], "time": start[11:], "clinician": names[cid], "spoken": spoken(start)})
+        if len(picked) >= limit:
+            break
+    if not picked:
+        return {"service": s["name"], "free_slots": [], "note": "No free times match that request."}
+    return {"service": s["name"], "minutes": s["minutes"], "free_slots": picked}
 
 
-def book_appointment(patient_name, phone, clinician, date, time, reason="", additional=False, path=None, now=None):
+def book_appointment(practice, patient_name, phone, service, clinician, date, time, additional=False, now=None):
     """additional: True only for a genuine extra appointment; otherwise an existing booking must be moved."""
     now = now or dt.datetime.now()
     name = " ".join(str(patient_name or "").split())[:60]
     digits = norm_phone(phone)
     if len(name) < 2:
         raise DiaryError("I need the patient's full name.")
-    if not _valid_phone(digits):
+    if not 10 <= len(digits) <= 11:
         raise DiaryError("That phone number doesn't look right; UK numbers have 10 or 11 digits.")
+    s = _service(practice, service)
     start = f"{_date(date).isoformat()} {_time(time)}"
-    if start <= now.strftime("%Y-%m-%d %H:%M"):
-        raise DiaryError("That time has already passed.")
+    _future(start, now)
     if not additional:
-        existing = find_appointments(name, digits, path=path, now=now)["appointments"]
+        existing = find_appointments(practice, name, digits, now=now)["appointments"]
         if existing:
             e = existing[0]
             raise DiaryError(f"This caller already has an appointment on {e['spoken']} (appointment_id "
                              f"{e['appointment_id']}). To change it use move_appointment; only if they want an "
                              "extra appointment, call book_appointment again with additional=true.")
-    con = connect(path)
+    con = connect(practice)
     try:
-        c = _clinician(con, clinician)
+        c = _clinician(con, clinician, s["role"])
         with con:
-            cur = con.execute("UPDATE slots SET patient=?, phone=?, reason=?, booked_by_ai=1 "
-                              "WHERE clinician_id=? AND start=? AND patient IS NULL",
-                              (name, digits, str(reason or "")[:80], c["id"], start))
-        if cur.rowcount != 1:
-            exists = con.execute("SELECT 1 FROM slots WHERE clinician_id=? AND start=?", (c["id"], start)).fetchone()
-            raise DiaryError("That slot is already taken." if exists
-                             else "There is no appointment slot at that time with that clinician.")
+            cur = con.execute("INSERT INTO appointments (patient, phone, service, clinician_id, start, minutes, "
+                              "booked_by_ai) VALUES (?, ?, ?, ?, ?, ?, 1)",
+                              (name, digits, s["name"], c["id"], start, s["minutes"]))
+            _take(con, practice, cur.lastrowid, c["id"], start, s["minutes"])
     finally:
         con.close()
-    return {"booked": True, "patient": name, "clinician": c["name"], "when": spoken(start)}
+    return {"booked": True, "patient": name, "service": s["name"], "clinician": c["name"],
+            "when": spoken(start), "minutes": s["minutes"]}
 
 
-def find_appointments(patient_name, phone, path=None, now=None):
+def find_appointments(practice, patient_name, phone, now=None):
     """Upcoming appointments for this caller. Name AND phone must match (no other patients' details)."""
     now = now or dt.datetime.now()
-    digits = norm_phone(phone)
-    con = connect(path)
-    rows = con.execute("SELECT s.id, s.start, s.patient, s.reason, c.name FROM slots s "
-                       "JOIN clinicians c ON c.id = s.clinician_id WHERE s.phone = ? AND s.start > ? "
-                       "ORDER BY s.start", (digits, now.strftime("%Y-%m-%d %H:%M"))).fetchall()
+    con = connect(practice)
+    rows = con.execute("SELECT a.*, c.name AS clinician FROM appointments a JOIN clinicians c ON c.id = a.clinician_id "
+                       "WHERE a.status='booked' AND a.phone = ? AND a.start > ? ORDER BY a.start",
+                       (norm_phone(phone), now.strftime("%Y-%m-%d %H:%M"))).fetchall()
     con.close()
     mine = [r for r in rows if _names_match(r["patient"], patient_name)]
     if not mine:
         return {"appointments": [], "note": "No upcoming appointment found for that name and phone number."}
-    return {"appointments": [{"appointment_id": r["id"], "clinician": r["name"], "reason": r["reason"],
+    return {"appointments": [{"appointment_id": r["id"], "service": r["service"], "clinician": r["clinician"],
                               "date": r["start"][:10], "time": r["start"][11:], "spoken": spoken(r["start"])}
                              for r in mine]}
 
 
 def _owned(con, appointment_id, phone):
-    row = con.execute("SELECT * FROM slots WHERE id = ?", (appointment_id,)).fetchone()
-    if not row or row["patient"] in (None, TAKEN) or row["phone"] != norm_phone(phone):
+    row = con.execute("SELECT * FROM appointments WHERE id = ?", (appointment_id,)).fetchone()
+    if (not row or row["status"] != "booked" or row["patient"] == TAKEN or not row["phone"]
+            or row["phone"] != norm_phone(phone)):
         raise DiaryError("I can't find that appointment for this caller. Look it up with find_appointments first.")
     return row
 
 
-def cancel_appointment(appointment_id, phone, path=None):
-    con = connect(path)
+def cancel_appointment(practice, appointment_id, phone):
+    con = connect(practice)
     try:
         row = _owned(con, appointment_id, phone)
         with con:
-            con.execute("UPDATE slots SET patient=NULL, phone=NULL, reason=NULL, booked_by_ai=0 WHERE id=?",
-                        (row["id"],))
+            con.execute("UPDATE slots SET appointment_id=NULL WHERE appointment_id=?", (row["id"],))
+            con.execute("UPDATE appointments SET status='cancelled' WHERE id=?", (row["id"],))
     finally:
         con.close()
     return {"cancelled": True, "was": spoken(row["start"])}
 
 
-def move_appointment(appointment_id, phone, new_date, new_time, clinician=None, path=None, now=None):
-    """Move in one transaction: the new slot is taken and the old one freed together, or nothing changes."""
+def move_appointment(practice, appointment_id, phone, new_date, new_time, clinician=None, now=None):
+    """Same service and length; the old slots are freed and the new ones taken together, or nothing changes."""
     now = now or dt.datetime.now()
     start = f"{_date(new_date).isoformat()} {_time(new_time)}"
-    if start <= now.strftime("%Y-%m-%d %H:%M"):
-        raise DiaryError("That time has already passed.")
-    con = connect(path)
+    _future(start, now)
+    con = connect(practice)
     try:
         row = _owned(con, appointment_id, phone)
-        cid = _clinician(con, clinician)["id"] if clinician else row["clinician_id"]
+        s = practice.service(row["service"])
+        role = s["role"] if s else None
+        cid = _clinician(con, clinician, role)["id"] if clinician else row["clinician_id"]
         with con:
-            cur = con.execute("UPDATE slots SET patient=?, phone=?, reason=?, booked_by_ai=1 "
-                              "WHERE clinician_id=? AND start=? AND patient IS NULL",
-                              (row["patient"], row["phone"], row["reason"], cid, start))
-            if cur.rowcount != 1:
-                raise DiaryError("That new slot isn't free. Check availability first.")
-            con.execute("UPDATE slots SET patient=NULL, phone=NULL, reason=NULL, booked_by_ai=0 WHERE id=?",
-                        (row["id"],))
+            con.execute("UPDATE slots SET appointment_id=NULL WHERE appointment_id=?", (row["id"],))
+            _take(con, practice, row["id"], cid, start, row["minutes"])
+            con.execute("UPDATE appointments SET start=?, clinician_id=?, booked_by_ai=1 WHERE id=?",
+                        (start, cid, row["id"]))
         name = con.execute("SELECT name FROM clinicians WHERE id=?", (cid,)).fetchone()[0]
     finally:
         con.close()
     return {"moved": True, "from": spoken(row["start"]), "to": spoken(start), "clinician": name}
 
 
-def hand_over_to_reception(summary, caller_name="", phone="", path=None):
-    con = connect(path)
+def hand_over_to_reception(practice, summary, caller_name="", phone=""):
+    con = connect(practice)
     with con:
         con.execute("INSERT INTO handovers (created, caller, phone, summary) VALUES (?, ?, ?, ?)",
                     (dt.datetime.now().strftime("%Y-%m-%d %H:%M"), str(caller_name or "")[:60],
@@ -287,15 +363,15 @@ def hand_over_to_reception(summary, caller_name="", phone="", path=None):
 
 
 # ---------- read-only views for the page ----------
-def snapshot(path=None):
-    """(free slots per day per clinician, appointments from the demo, handover notes) for the sidebar."""
-    con = connect(path)
+def snapshot(practice):
+    """(free slots per day per clinician, patient appointments, handover notes) for the sidebar."""
+    con = connect(practice)
     free = con.execute("SELECT substr(s.start,1,10) AS day, c.name AS clinician, "
-                       "SUM(s.patient IS NULL) AS free FROM slots s JOIN clinicians c ON c.id=s.clinician_id "
+                       "SUM(s.appointment_id IS NULL) AS free FROM slots s JOIN clinicians c ON c.id=s.clinician_id "
                        "GROUP BY day, c.id ORDER BY day, c.id").fetchall()
-    booked = con.execute("SELECT s.start, c.name AS clinician, s.patient, s.reason FROM slots s "
-                         "JOIN clinicians c ON c.id=s.clinician_id WHERE s.patient IS NOT NULL AND s.patient != ? "
-                         "ORDER BY s.start", (TAKEN,)).fetchall()
+    booked = con.execute("SELECT a.start, c.name AS clinician, a.patient, a.service FROM appointments a "
+                         "JOIN clinicians c ON c.id=a.clinician_id WHERE a.status='booked' AND a.patient != ? "
+                         "ORDER BY a.start", (TAKEN,)).fetchall()
     notes = con.execute("SELECT created, caller, summary FROM handovers ORDER BY id DESC").fetchall()
     con.close()
     return [dict(r) for r in free], [dict(r) for r in booked], [dict(r) for r in notes]

@@ -1,7 +1,8 @@
 """Dental receptionist demo page. Run from the repo root:  streamlit run dental/app.py
 
-Browser mic -> Groq Whisper (English) -> receptionist agent (Groq gpt-oss-20b + SQLite diary)
--> browser speechSynthesis (British voice when the browser has one).
+Browser mic -> Groq Whisper (English) -> receptionist agent (Groq gpt-oss-20b + the selected
+practice's SQLite diary) -> browser speechSynthesis (British voice when the browser has one).
+Practices are the YAML files in dental/practices/; nothing practice-specific is in this file.
 """
 import datetime as dt
 import logging
@@ -22,8 +23,8 @@ except ImportError:
 import streamlit as st  # noqa: E402
 
 import config  # noqa: E402
-from dental import diary  # noqa: E402
-from dental.agent import PRACTICE, reply  # noqa: E402
+from dental import diary, practices  # noqa: E402
+from dental.agent import reply  # noqa: E402
 from dental.voice import tts_html  # noqa: E402
 from limits import DailyCounter, clean_text, validate_audio  # noqa: E402
 from llm import LLMError  # noqa: E402
@@ -32,15 +33,18 @@ from speech_input import DAILY_LIMIT_MSG, STTError, transcribe_whisper  # noqa: 
 st.set_page_config(page_title="Dental receptionist", page_icon="🦷", layout="centered")
 log = logging.getLogger("voice_assistant.dental.app")
 MAX_TURNS = int(config.get("DENTAL_MAX_TURNS", "30"))
-GREETING = (f"Good day, you're through to {PRACTICE}. I'm the virtual receptionist. "
-            "How can I help you today?")
 GENERIC_ERROR = "Sorry, something went wrong. Please try again."
 MD_SPECIAL = set("\\`*_{}[]()#+-.!|<>~$:")
+CALL_KEYS = ("chat", "conversation", "turns", "speak_now", "notice", "call_practice")
 
 
 def plain(text):
-    """Escape Markdown so model/transcript text is shown literally."""
+    """Escape Markdown so model/transcript/practice-file text is shown literally."""
     return "".join("\\" + c if c in MD_SPECIAL else c for c in str(text))
+
+
+def greeting(practice):
+    return f"Hello, you're through to {practice.name}. I'm the virtual receptionist. How can I help you today?"
 
 
 @st.cache_resource
@@ -57,49 +61,65 @@ def speak(text, autoplay):
         components.html(html, height=40, width=120)
 
 
-def sidebar():
-    free, booked, notes = diary.snapshot()
+def new_call(practice):
+    ss = st.session_state
+    for k in CALL_KEYS:
+        ss.pop(k, None)
+    ss.call_practice = practice.id
+    ss.chat = [("assistant", greeting(practice))]
+    ss.conversation = [{"role": "assistant", "content": greeting(practice)}]
+    ss.turns = 0
+    ss.speak_now = False
+
+
+def sidebar(all_practices):
+    """Practice switch + that practice's live diary. Returns the selected Practice."""
+    ids = list(all_practices)
     with st.sidebar:
+        pid = st.selectbox("🏥 Practice", ids, key="practice_id", format_func=lambda i: all_practices[i].name,
+                           help="Each practice has its own settings file and its own diary.")
+        practice = all_practices[pid]
+        diary.ensure(practice)
+        free, booked, notes = diary.snapshot(practice)
         st.markdown("### 📒 Practice diary")
         days = sorted({r["day"] for r in free})
-        names = [n for n, _ in diary.CLINICIANS]
-        grid = {n: {d: 0 for d in days} for n in names}
+        names = [c["name"] for c in practice.clinicians]
+        grid = {n: {d: "–" for d in days} for n in names}
         for r in free:
             grid[r["clinician"]][r["day"]] = r["free"]
-        st.caption("Free 30-minute slots")
+        st.caption(f"Free {practice.slot}-minute slots (– = not working)")
         st.dataframe({"Clinician": names,
-                      **{f"{dt.date.fromisoformat(d):%a %d}": [grid[n][d] for n in names] for d in days}},
+                      **{f"{dt.date.fromisoformat(d):%a %d}": [str(grid[n][d]) for n in names] for d in days}},
                      hide_index=True, width="stretch")
         st.caption("Patient appointments (demo patient + booked by the assistant)")
-        st.dataframe([{"When": diary.spoken(b["start"]), "Clinician": b["clinician"], "Patient": b["patient"],
-                       "Reason": b["reason"] or ""} for b in booked] or [{"When": "–"}],
+        st.dataframe([{"When": diary.spoken(b["start"]), "Service": b["service"] or "", "Clinician": b["clinician"],
+                       "Patient": b["patient"]} for b in booked] or [{"When": "–"}],
                      hide_index=True, width="stretch")
         if notes:
             st.caption("Notes for the reception team")
             st.dataframe([{"Time": n["created"][11:], "Caller": n["caller"], "Note": n["summary"]} for n in notes],
                          hide_index=True, width="stretch")
         st.divider()
-        st.caption("Demo patient: John Smith · 07700 900123 (fictional number)")
+        dp = practice.data["demo_patient"]
+        st.caption("Demo patient: " + plain(f"{dp['name']} · {dp['phone']}") + " (fictional number)")
         if st.button("↺ Reset diary and call", width="stretch"):
-            diary.reset()
-            for k in ("chat", "conversation", "turns", "speak_now"):
-                st.session_state.pop(k, None)
+            diary.reset(practice)
+            new_call(practice)
             st.rerun()
+    return practice
 
 
 def run():
-    diary.ensure()
+    all_practices = practices.load_all()
+    practice = sidebar(all_practices)
     ss = st.session_state
-    ss.setdefault("chat", [("assistant", GREETING)])
-    ss.setdefault("conversation", [{"role": "assistant", "content": GREETING}])
-    ss.setdefault("turns", 0)
-    ss.setdefault("speak_now", False)
+    if ss.get("call_practice") != practice.id:       # first visit, or the practice was switched
+        new_call(practice)
     ss.setdefault("notice", None)
     counter = daily_counter()
 
-    st.title("🦷 " + PRACTICE)
-    st.caption("AI receptionist demo · speak or type · fictional practice, diary and patients")
-    sidebar()
+    st.title("🦷 " + practice.name)
+    st.caption(plain(practice.data["address"]) + " · AI receptionist demo · fictional practice, diary and patients")
 
     last = len(ss.chat) - 1
     for i, (role, text) in enumerate(ss.chat):
@@ -112,8 +132,7 @@ def run():
     if ss.notice:
         st.warning(ss.notice)
         ss.notice = None
-    left = MAX_TURNS - ss.turns
-    if left <= 0:
+    if MAX_TURNS - ss.turns <= 0:
         st.info("That's the end of this demo call. Use Reset in the sidebar to start again.")
         return
     sent = st.chat_input("Tap the mic and speak, or type…", accept_audio=True, audio_sample_rate=16000,
@@ -145,8 +164,9 @@ def run():
                     counter.release()
                     stop("Sorry, I didn't catch any words. Please try again.")
                 box.update(label="Thinking…")
-            answer, tools, ms = reply(ss.conversation, text)
-            box.update(label=f"Replied in {ms / 1000:.1f} s" + (f" · diary: {', '.join(tools)}" if tools else ""),
+            answer, actions, ms = reply(practice, ss.conversation, text)
+            used = ", ".join(a["tool"] for a in actions)
+            box.update(label=f"Replied in {ms / 1000:.1f} s" + (f" · diary: {used}" if used else ""),
                        state="complete")
     except (STTError, LLMError) as e:
         counter.release()

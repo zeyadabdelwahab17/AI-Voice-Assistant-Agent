@@ -1,0 +1,54 @@
+# FICTIONAL demo practice. Every name, address and number here is made up.
+# Phone numbers use Ofcom's ranges reserved for TV/drama (01632 960xxx, 07700 900xxx).
+id: thistledown
+name: Thistledown Dental Care
+address: 14 Mill Lane, Little Wexley (a fictional village)
+phone: "01632 960 101"
+
+slot_minutes: 30                 # diary grid; every service length must be a multiple of this
+opening_hours:                   # mon..sun: ["HH:MM", "HH:MM"] or closed
+  mon: ["09:00", "17:00"]
+  tue: ["09:00", "17:00"]
+  wed: ["09:00", "17:00"]
+  thu: ["09:00", "17:00"]
+  fri: ["09:00", "17:00"]
+  sat: closed
+  sun: closed
+lunch: ["13:00", "14:00"]        # optional
+
+clinicians:
+  - {name: Dr Sarah Patel, role: dentist, days: [mon, tue, wed, thu, fri]}
+  - {name: Dr James Whitfield, role: dentist, days: [mon, tue, thu, fri]}
+  - {name: Emma Clarke, role: hygienist, days: [mon, wed, fri]}
+
+services:                        # the price list is the "price" field; leave it out if not quoted
+  - {name: Check-up, minutes: 30, role: dentist, price: "£28"}
+  - {name: Scale and polish, minutes: 30, role: hygienist, price: "£60"}
+  - {name: Filling, minutes: 60, role: dentist, price: "from £95"}
+  - {name: Emergency appointment, minutes: 30, role: dentist, price: "£40"}
+price_notes: Demo prices for a fictional practice. Treatment plans are priced by the dentist after an exam.
+
+policies:
+  cancellation: Please give at least 24 hours' notice to cancel or move. Missed appointments without notice may be charged £20.
+  new_patients: We are accepting new patients. Your first visit is a check-up, and please arrive 10 minutes early to fill in a medical history form.
+  payment: Payment is due on the day, by card or contactless. We don't take cheques.
+
+faqs:
+  - q: Is there parking?
+    a: Yes, there are four free parking spaces behind the practice, and more on Mill Lane.
+  - q: Is the practice wheelchair accessible?
+    a: Yes, there is step-free access and all surgeries are on the ground floor.
+  - q: Do you see children?
+    a: Yes, we see children of all ages; under-18s must come with a parent or guardian.
+
+demo_patient:                    # existing booking for the move/cancel part of a demo call
+  name: John Smith
+  phone: "07700 900123"
+  service: Check-up
+  day_index: 1                   # 0 = first diary day
+  time: "10:30"
+
+diary:
+  working_days: 5
+  prebooked_share: 0.45          # share of slots already taken by other (anonymous) patients
+  seed: 7

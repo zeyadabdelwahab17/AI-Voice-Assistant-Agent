@@ -1,0 +1,3 @@
+-r ../requirements.txt
+pyyaml>=6
+truststore>=0.9
