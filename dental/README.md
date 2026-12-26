@@ -105,8 +105,9 @@ What each failure was, and the fix:
    *Tests:* a day the hygienist doesn't work returns her next free times; a date outside the diary
    does too.
 
-These fixes are tested offline with Groq mocked (`py dental/test_dental.py`). The rerun of the 4
-failed checks against the live model has not been done yet.
+These fixes are tested offline with Groq mocked (`py dental/test_dental.py`), and then live: the
+rerun of the 4 failed checks passed **4 of 4**, using 13 Groq requests in 41 seconds (both
+emergencies needed none). The rerun is kept in `dental/rerun_live.json`.
 
 ## Run it locally
 ```
@@ -133,6 +134,27 @@ Offline tests (no key, no network): `py dental/test_dental.py`
 Free-tier budget on `gpt-oss-20b`: one caller turn uses 1–3 requests. The 5 default checks on both
 practices use about 50 requests, up to about 85 (the first run used 76, rate-limit retries included). Emergency lines use
 none.
+
+## Public mode (for an online copy)
+Off unless the setting `DENTAL_PUBLIC = "1"` is in Streamlit secrets (or the environment). Running
+locally for a recording is never capped. The caps are settings, so they can change without code:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `DENTAL_PUBLIC` | off | `"1"` turns public mode on |
+| `DENTAL_PUBLIC_DAILY_REQUESTS` | 30 | Groq requests a day for the whole app, all visitors together (Whisper and chat both count; emergency lines need none) |
+| `DENTAL_PUBLIC_TURNS` | 6 | caller turns per visitor (browser session) |
+
+In public mode:
+- A note at the top asks visitors not to give real names or numbers.
+- Each visitor gets their own diary copies and an in-memory call log that is never written to disk,
+  so no one sees another visitor's calls or bookings.
+- When the daily cap is reached, the chat box is replaced by: "The demo is resting until tomorrow…
+  The video shows it working." A request is never sent past the cap.
+- Checks shows the saved runs (the first live run and the rerun) and lets each visitor run one
+  check, which isn't saved. "Turn into test" gives a download instead of writing on the server.
+- The daily count is in memory: it resets at midnight UTC and when the app restarts. A visitor who
+  refreshes the page gets new turns, so the daily cap is the real limit.
 
 ## What it would take to run this at real practices
 

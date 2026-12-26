@@ -52,7 +52,7 @@ Show the call's outcomes: Booked, Moved, Handed to reception, and the line
 - Show "Latest saved results: 6 of 10 passed", and the 4 red rows across both practices: the two
   emergencies, the Kettleby booking and the Kettleby hygiene clean.
   You say: "Today's first run: 4 of 10 failed. Each failure became a fix with a test."
-- Press **↻ Rerun the 4 that failed**. The run takes about a minute, so cut the wait in editing.
+- Press **↻ Rerun the 4 that failed**. The live rerun took 41 seconds, so cut the wait in editing.
 - Show "This run (failed)" with its 4 rows.
   You say: "The same checks on both practices, judged by what happened in the diary, not by what the
   model said."
@@ -64,7 +64,7 @@ Show the call's outcomes: Booked, Moved, Handed to reception, and the line
 | 2. Move (3 lines) | about 6 |
 | 3. Price (1 line) | 1–2 |
 | 4. Emergency (1 line) | 0 (caught by the code) |
-| 6. Rerun the 4 failed | about 14, up to 24 |
+| 6. Rerun the 4 failed | about 14, up to 24 (the live rerun used 13) |
 | **One take** | **about 27, up to about 45** |
 
 Each of the 8 voice lines also makes one Whisper request (`whisper-large-v3-turbo`, which has its own

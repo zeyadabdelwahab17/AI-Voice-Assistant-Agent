@@ -44,6 +44,14 @@ PAUSE = float(config.get("DENTAL_CHECK_PAUSE", "6"))              # seconds betw
 RATE_LIMIT_WAIT, RATE_LIMIT_TRIES = 20, 3
 
 
+class QuotaStop(Exception):
+    """A run stopped because Groq's daily quota ran out. .rows: the checks that finished."""
+
+    def __init__(self, rows, at):
+        super().__init__(f"Groq's daily quota ran out during: {at}")
+        self.rows, self.at = rows, at
+
+
 class ScenarioError(Exception):
     pass
 
@@ -215,7 +223,7 @@ def judge(scenario, practice, summary, replies, demo_before):
     return True, describe(exp) or "ok"
 
 
-def replay(scenario, practice, folder, pause=None, sleep=time.sleep):
+def replay(scenario, practice, folder, pause=None, sleep=time.sleep, budget=None):
     """Run one scenario on a fresh diary copy. Returns a result row."""
     pause = PAUSE if pause is None else pause
     p = sandbox(practice, folder)
@@ -229,8 +237,10 @@ def replay(scenario, practice, folder, pause=None, sleep=time.sleep):
         text = None
         for attempt in range(RATE_LIMIT_TRIES):
             try:
-                text, actions, _ = agent.reply(p, conversation, line)
+                text, actions, _ = agent.reply(p, conversation, line, budget=budget)
                 break
+            except agent.QuotaError:
+                raise                      # no point retrying: stop the whole run
             except LLMError as e:
                 partial = getattr(e, "actions", None) or []
                 if partial:
@@ -271,13 +281,18 @@ def pairs(scenarios, practices):
     return [(s, p) for p in practices for s in scenarios]
 
 
-def run_pairs(todo, on_result=None, pause=None, sleep=time.sleep, save=True):
+def run_pairs(todo, on_result=None, pause=None, sleep=time.sleep, save=True, budget=None):
     """Run (scenario, practice) pairs. on_result(row, done, total) after each one.
     The rows are also saved as the last run (merged by practice + scenario), for "rerun failed"."""
     rows = []
     with tempfile.TemporaryDirectory() as folder:
         for s, p in todo:
-            rows.append(replay(s, p, folder, pause=pause, sleep=sleep))
+            try:
+                rows.append(replay(s, p, folder, pause=pause, sleep=sleep, budget=budget))
+            except agent.QuotaError:
+                if save:
+                    save_last(rows)
+                raise QuotaStop(rows, f"{p.name} · {s.get('name') or s['id']}")
             if on_result:
                 on_result(rows[-1], len(rows), len(todo))
     if save:

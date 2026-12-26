@@ -3,6 +3,7 @@
 Browser mic -> Groq Whisper (English) -> receptionist agent (Groq gpt-oss-20b + the selected
 practice's SQLite diary) -> browser speechSynthesis (British voice when the browser has one).
 Practices are the YAML files in dental/practices/; nothing practice-specific is in this file.
+Public mode (setting DENTAL_PUBLIC = "1", for an online copy): see dental/public.py.
 """
 import datetime as dt
 import logging
@@ -23,8 +24,10 @@ except ImportError:
 import streamlit as st  # noqa: E402
 
 import config  # noqa: E402
-from dental import calllog, diary, practices, scenarios  # noqa: E402
-from dental.agent import reply  # noqa: E402
+import yaml  # noqa: E402
+
+from dental import calllog, diary, practices, public, scenarios  # noqa: E402
+from dental.agent import QuotaError, reply  # noqa: E402
 from dental.voice import tts_html  # noqa: E402
 from limits import DailyCounter, clean_text, validate_audio  # noqa: E402
 from llm import LLMError  # noqa: E402
@@ -56,6 +59,28 @@ def daily_counter():
     return DailyCounter()
 
 
+@st.cache_resource
+def public_requests():
+    """Groq requests used today by every visitor of the public app (one shared counter)."""
+    return public.DailyRequests()
+
+
+def budget():
+    """Public mode: today's shared allowance of Groq requests. Locally: None (no cap)."""
+    return public.Budget(public_requests(), public.daily_limit()) if public.enabled() else None
+
+
+def log_path():
+    """Public mode: this visitor's in-memory call log. Locally: None (dental/data/calls.jsonl)."""
+    return st.session_state.setdefault("call_events", []) if public.enabled() else None
+
+
+def load_practices():
+    """The practices; in public mode, copies with this visitor's own diaries."""
+    all_practices = practices.load_all()
+    return public.visitor_practices(all_practices, st.session_state) if public.enabled() else all_practices
+
+
 def speak(text, autoplay):
     html = tts_html(text, autoplay=autoplay)   # every dynamic value inside is JSON-encoded
     if hasattr(st, "iframe"):
@@ -81,7 +106,7 @@ def new_call(practice):
 def log_start(practice):
     ss = st.session_state
     if not ss.call_logged:
-        calllog.start(ss.call_id, practice, ss.chat[0][1])
+        calllog.start(ss.call_id, practice, ss.chat[0][1], path=log_path())
         ss.call_logged = True
 
 
@@ -128,7 +153,7 @@ def calls_view(all_practices):
     ids = ["all"] + list(all_practices)
     pick = st.selectbox("Practice", ids, format_func=lambda i: "All practices" if i == "all" else all_practices[i].name,
                         key="log_practice")
-    summaries = calllog.calls(practice_id=None if pick == "all" else pick)
+    summaries = calllog.calls(practice_id=None if pick == "all" else pick, path=log_path())
     t = calllog.totals(summaries)
     cols = st.columns(7)
     for col, key in zip(cols, ("Calls",) + calllog.OUTCOMES):
@@ -136,7 +161,8 @@ def calls_view(all_practices):
     if not summaries:
         st.info("No calls yet today. Switch to 📞 Call and make one.")
         return
-    st.caption("Newest first. Saved locally in dental/data/calls.jsonl.")
+    st.caption("Newest first. Only your calls from this visit; nothing is saved." if public.enabled()
+               else "Newest first. Saved locally in dental/data/calls.jsonl.")
     draft = next((s for s in summaries if s["call"] == st.session_state.get("draft_call")), None)
     if draft:
         draft_editor(draft, all_practices)
@@ -181,7 +207,7 @@ def draft_editor(summary, all_practices):
     if practice is None:
         set_draft(None)
         return
-    d = scenarios.draft_from_call(summary, practice, calllog.events_of(summary["call"]))
+    d = scenarios.draft_from_call(summary, practice, calllog.events_of(summary["call"], path=log_path()))
     with st.container(border=True):
         st.markdown("#### 🧪 New test from the " + plain(summary["started"][11:16]) + " call")
         if not d["caller"]:
@@ -202,7 +228,7 @@ def draft_editor(summary, all_practices):
                                value=bool(d["expect"].get("no_unlisted_price")), key="draft_noprice")
         role = c3.selectbox("Booked with", ["(any)", "dentist", "hygienist"], key="draft_role")
         b1, b2 = st.columns(2)
-        if b1.button("💾 Save test", key="draft_save", type="primary"):
+        if b1.button("⬇️ Make the test" if public.enabled() else "💾 Save test", key="draft_save", type="primary"):
             expect = {}
             if want:
                 expect["outcomes"] = want
@@ -216,11 +242,20 @@ def draft_editor(summary, all_practices):
             if not caller or not expect:
                 st.warning("A test needs at least one caller line and one expected result.")
                 return
-            saved = scenarios.add({"id": d["id"], "name": name.strip() or d["name"], "caller": caller,
-                                   "expect": expect, "source": d["source"]})
+            new = {"id": d["id"], "name": name.strip() or d["name"], "caller": caller,
+                   "expect": expect, "source": d["source"]}
+            if public.enabled():      # online: never write to the server's scenarios file
+                st.session_state.draft_download = yaml.safe_dump([new], allow_unicode=True, sort_keys=False)
+                st.rerun()
+            saved = scenarios.add(new)
             set_draft(None)
             st.session_state.notice_log = f"Saved test '{saved['name']}'. Run it from 🧪 Checks."
             st.rerun()
+        if st.session_state.get("draft_download"):
+            st.download_button("⬇️ Download the test (YAML)", st.session_state.draft_download,
+                               file_name="scenario.yaml", mime="text/yaml", key="draft_dl")
+            st.caption("On the online demo, tests aren't saved on the server. Add the download to "
+                       "dental/scenarios.yaml in your own copy.")
         if b2.button("Cancel", key="draft_cancel"):
             set_draft(None)
             st.rerun()
@@ -275,8 +310,12 @@ def checks_view(all_practices):
             def progress(row, done, total):
                 box.update(label=f"Running checks… {done}/{total}")
                 box.write(("✅ " if row["passed"] else "❌ ") + plain(f"{row['practice']} · {row['scenario']}"))
-            ss.check_results = scenarios.run_pairs(todo, on_result=progress)
-            ss.check_label = label
+            try:
+                ss.check_results = scenarios.run_pairs(todo, on_result=progress)
+                ss.check_label = label
+            except scenarios.QuotaStop as stop:
+                ss.check_results = stop.rows
+                ss.check_label = f"{label}, stopped: Groq's daily quota ran out, {len(stop.rows)} of {len(todo)} ran"
             rows = ss.check_results
             box.update(label=f"Done: {sum(r['passed'] for r in rows)}/{len(rows)} passed", state="complete")
         st.rerun()                        # redraw the buttons, so "Rerun the N that failed" is up to date
@@ -285,22 +324,69 @@ def checks_view(all_practices):
     if not rows:
         rows, title = scenarios.load_last(), "Latest saved results"
     if rows:
-        st.markdown(f"**{title}: {sum(r['passed'] for r in rows)} of {len(rows)} passed** · "
-                    f"{sum(r.get('requests', 0) for r in rows)} Groq requests used")
-        st.dataframe([{"Practice": r["practice"], "Scenario": r["scenario"],
-                       "Result": "✅ Pass" if r["passed"] else "❌ Fail", "Reason": r["reason"]} for r in rows],
-                     hide_index=True, width="stretch")
-        with st.expander("Transcripts"):
-            for r in rows:
-                st.markdown(("✅ " if r["passed"] else "❌ ") + "**" + plain(f"{r['practice']} · {r['scenario']}") + "**")
-                for who, text, _ in r.get("transcript", []):
-                    st.markdown(f"**{who}:** " + plain(text))
+        results_table(title, rows)
+
+
+def results_table(title, rows, key="results"):
+    st.markdown(f"**{plain(title)}: {sum(r['passed'] for r in rows)} of {len(rows)} passed** · "
+                f"{sum(r.get('requests', 0) for r in rows)} Groq requests used")
+    st.dataframe([{"Practice": r["practice"], "Scenario": r["scenario"],
+                   "Result": "✅ Pass" if r["passed"] else "❌ Fail", "Reason": r["reason"]} for r in rows],
+                 hide_index=True, width="stretch", key=f"table_{key}")
+    with st.expander("Transcripts"):
+        for r in rows:
+            st.markdown(("✅ " if r["passed"] else "❌ ") + "**" + plain(f"{r['practice']} · {r['scenario']}") + "**")
+            for who, text, _ in r.get("transcript", []):
+                st.markdown(f"**{who}:** " + plain(text))
+
+
+def public_checks_view(all_practices, cap):
+    """Online: the saved test runs, plus one check per visitor (never saved)."""
+    ss = st.session_state
+    st.title("🧪 Checks")
+    st.caption("Each check replays a caller's words against a fresh copy of a practice's diary. "
+               "Pass or fail comes from what happened in the diary and the call outcome, not from what the model says.")
+    for i, (title, path) in enumerate(public.SAVED_RUNS):
+        rows = scenarios.load_last(path)
+        if rows:
+            results_table(title, rows, key=f"saved{i}")
+    st.markdown("#### Try one check")
+    items = scenarios.load()
+    names = {x["id"]: x.get("name") or x["id"] for x in items}
+    sid = st.selectbox("Scenario", list(names), format_func=names.get, key="one_scenario")
+    pid = st.selectbox("Practice", list(all_practices), format_func=lambda i: all_practices[i].name, key="one_practice")
+    todo = [(next(x for x in items if x["id"] == sid), all_practices[pid])]
+    _, typical, high = scenarios.estimate(todo)
+    done, room = ss.get("one_check_done"), cap.remaining() >= high
+    if done:
+        st.caption("You've used this visit's one check.")
+    elif not room:
+        st.info(public.RESTING)
+    else:
+        st.caption(f"One check per visit · about {typical} AI requests (up to {high}) · not saved")
+    if st.button("▶ Run this check", disabled=bool(done) or not room, key="run_one"):
+        ss.one_check_done = True
+        with st.status("Running the check…") as box:
+            try:
+                ss.one_check = scenarios.run_pairs(todo, save=False, budget=cap)
+            except scenarios.QuotaStop:
+                ss.one_check = None
+                ss.notice_check = public.RESTING
+            box.update(label="Done", state="complete")
+        st.rerun()
+    if ss.get("notice_check"):
+        st.info(ss.notice_check)
+    if ss.get("one_check"):
+        results_table("Your check", ss.one_check, key="one")
 
 
 def run():
-    all_practices = practices.load_all()
+    all_practices = load_practices()
     practice = sidebar(all_practices)
     ss = st.session_state
+    online, cap = public.enabled(), budget()
+    if online:
+        st.info(public.NOTICE, icon="ℹ️")
     if ss.get("call_practice") != practice.id:       # first visit, or the practice was switched
         new_call(practice)
     ss.setdefault("notice", None)
@@ -315,7 +401,7 @@ def run():
         calls_view(all_practices)
         return
     if view == CHECK_VIEW:
-        checks_view(all_practices)
+        public_checks_view(all_practices, cap) if online else checks_view(all_practices)
         return
 
     st.title("🦷 " + practice.name)
@@ -335,6 +421,15 @@ def run():
     if MAX_TURNS - ss.turns <= 0:
         st.info("That's the end of this demo call. Use Reset in the sidebar to start again.")
         return
+    if online:
+        visit_turns = ss.setdefault("visit_turns", 0)
+        if visit_turns >= public.turn_limit():
+            st.info(public.VISIT_DONE.format(n=public.turn_limit()))
+            return
+        if cap.remaining() <= 0:
+            st.info(public.RESTING)
+            return
+        st.caption(f"{public.turn_limit() - visit_turns} caller turns left on this visit.")
     sent = st.chat_input("Tap the mic and speak, or type…", accept_audio=True, audio_sample_rate=16000,
                          max_chars=config.MAX_TEXT_CHARS, submit_mode="disable")
     if sent is None:
@@ -348,7 +443,7 @@ def run():
     def stop(notice, stage):
         """Show a fixed, friendly notice and record why this turn failed."""
         log_start(practice)
-        calllog.error(ss.call_id, practice, notice, stage, caller=text, via=via)
+        calllog.error(ss.call_id, practice, notice, stage, caller=text, via=via, path=log_path())
         ss.notice = notice
         st.rerun()
 
@@ -363,6 +458,9 @@ def run():
     if not counter.try_acquire(config.MAX_DAILY_TURNS):
         stop(DAILY_LIMIT_MSG, "limit")
     stage = "speech" if audio is not None else "assistant"
+    if online and audio is not None and not cap.take():      # Whisper is a Groq request too
+        counter.release()
+        stop(public.RESTING, "limit")
     try:
         with st.status("Listening…" if audio is not None else "Thinking…") as box:
             if audio is not None:
@@ -372,23 +470,27 @@ def run():
                     stop("Sorry, I didn't catch any words. Please try again.", "speech")
                 box.update(label="Thinking…")
                 stage = "assistant"
-            answer, actions, ms = reply(practice, ss.conversation, text)
+            answer, actions, ms = reply(practice, ss.conversation, text, budget=cap)
             used = ", ".join(a["tool"] for a in actions)
             box.update(label=f"Replied in {ms / 1000:.1f} s" + (f" · diary: {used}" if used else ""),
                        state="complete")
     except (STTError, LLMError) as e:
         counter.release()
+        message = public.RESTING if online and isinstance(e, QuotaError) else str(e)
         done_already = getattr(e, "actions", None)
         if done_already:     # Groq failed after the diary changed: log what happened, then the error
             log_start(practice)
-            calllog.turn(ss.call_id, practice, text, "", done_already, via=via, error=str(e), stage=stage)
-            ss.notice = str(e)
+            calllog.turn(ss.call_id, practice, text, "", done_already, via=via, error=message, stage=stage,
+                         path=log_path())
+            ss.notice = message
             st.rerun()
-        stop(str(e), stage)
+        stop(message, stage)
     log_start(practice)
-    calllog.turn(ss.call_id, practice, text, answer, actions, via=via, ms=ms)
+    calllog.turn(ss.call_id, practice, text, answer, actions, via=via, ms=ms, path=log_path())
     ss.chat += [("user", text), ("assistant", answer)]
     ss.turns += 1
+    if online:
+        ss.visit_turns = ss.get("visit_turns", 0) + 1
     ss.speak_now = True
     st.rerun()
 
@@ -401,7 +503,7 @@ except Exception as e:  # st.rerun/st.stop are BaseException, so they pass throu
         _ss = st.session_state
         _p = practices.load_all().get(_ss.get("call_practice"))
         if _p and _ss.get("call_id"):
-            calllog.error(_ss.call_id, _p, GENERIC_ERROR, "app")
+            calllog.error(_ss.call_id, _p, GENERIC_ERROR, "app", path=log_path())
     except Exception:
         log.exception("Could not write the call log")
     st.error(GENERIC_ERROR, icon="⚠️")

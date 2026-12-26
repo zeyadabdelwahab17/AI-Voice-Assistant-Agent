@@ -36,8 +36,12 @@ def _clip(text):
 
 
 def _write(event, path=None, now=None):
-    path = path or default_path()
+    """path: a file, or a list (public mode: the visitor's in-memory log, never written to disk)."""
     event = {"ts": (now or dt.datetime.now()).isoformat(timespec="seconds"), **event}
+    if isinstance(path, list):
+        path.append(json.loads(json.dumps(event, ensure_ascii=False)))
+        return
+    path = path or default_path()
     line = json.dumps(event, ensure_ascii=False)
     with _lock:
         os.makedirs(os.path.dirname(path), exist_ok=True)
@@ -107,6 +111,8 @@ def error(call_id, practice, message, stage, caller=None, via=None, path=None, n
 
 
 def read_events(path=None):
+    if isinstance(path, list):
+        return [e for e in path if isinstance(e, dict) and e.get("call") and e.get("ts") and e.get("kind")]
     path = path or default_path()
     if not os.path.exists(path):
         return []

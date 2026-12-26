@@ -185,6 +185,25 @@ def system_message(practice, now=None):
     return {"role": "system", "content": content + f"\n\nIt is now {when} (UK time).\nCalendar: {calendar}."}
 
 
+QUOTA_LINE = "The free demo has used today's Groq quota. Please try again tomorrow."
+
+
+class QuotaError(LLMError):
+    """Groq's daily free quota is used up (a 429 that won't clear within a minute): don't retry."""
+
+
+def _daily_quota(r):
+    try:
+        wait = float(r.headers.get("retry-after", "0"))
+    except (TypeError, ValueError, AttributeError):
+        wait = 0.0
+    try:
+        body = (r.text or "").lower()
+    except Exception:
+        body = ""
+    return wait > 60 or "per day" in body
+
+
 def _retry_after(r, max_wait=15.0):
     """Seconds to wait before one retry of a 429 (free tier per-minute limit), or None if too long."""
     try:
@@ -194,7 +213,7 @@ def _retry_after(r, max_wait=15.0):
     return max(0.5, wait) if wait <= max_wait else None
 
 
-def _chat(practice, messages):
+def _chat(practice, messages, budget=None):
     model = config.GROQ_LLM_MODEL
     if model in config.FORBIDDEN_GROQ_MODELS:
         raise LLMError("This Groq model is reserved for another app.")
@@ -206,11 +225,16 @@ def _chat(practice, messages):
     if model.startswith("openai/gpt-oss"):
         body.update(reasoning_effort=config.GROQ_REASONING_EFFORT, include_reasoning=False)
     for attempt in range(2):
+        if budget is not None and not budget.take():     # public mode: today's allowance is used up
+            raise QuotaError(budget.message)
         REQUESTS["count"] += 1
         try:
             r = groq_http.post("/chat/completions", headers={"Authorization": f"Bearer {key}"}, json=body)
         except requests.exceptions.RequestException:
             raise LLMError("Sorry, I'm having trouble connecting. Please try again.")
+        if r.status_code == 429 and _daily_quota(r):
+            log.warning("Groq daily quota used up; not retrying")
+            raise QuotaError(QUOTA_LINE)
         wait = _retry_after(r) if r.status_code == 429 and attempt == 0 else None
         if wait is None:
             break
@@ -244,12 +268,13 @@ def code_handoff(practice, summary, **extra):
             "result": result, **extra}
 
 
-def reply(practice, conversation, user_text, now=None):
+def reply(practice, conversation, user_text, now=None, budget=None):
     """One caller turn. `conversation` is the running list of user/assistant/tool messages (no system);
     it is extended in place. Returns (spoken reply, actions, ms); each action is
     {"tool", "ok", "result" or "error"}, plus a "price_guard" action when a reply was blocked.
     Emergencies are caught in code before the model (no Groq request). If Groq fails mid-turn, the
-    LLMError carries .actions: what already happened in the diary this turn."""
+    LLMError carries .actions: what already happened in the diary this turn.
+    budget (public mode): checked before every Groq request; when it's used up, QuotaError."""
     start = time.time()
     new = [{"role": "user", "content": user_text}]
     actions = []
@@ -267,7 +292,7 @@ def reply(practice, conversation, user_text, now=None):
                                               f"{user_text[:200]}", emergency=em["level"], reason=em["reason"]))
         return done(em["reply"])
     try:
-        return _model_turn(practice, conversation, user_text, new, actions, confirmed, done, now)
+        return _model_turn(practice, conversation, user_text, new, actions, confirmed, done, now, budget)
     except LLMError as e:
         if len(new) > 1:                  # tools already ran: keep them in the conversation and the log
             new.append({"role": "assistant", "content": DROPPED_LINE})
@@ -276,9 +301,9 @@ def reply(practice, conversation, user_text, now=None):
         raise
 
 
-def _model_turn(practice, conversation, user_text, new, actions, confirmed, done, now):
+def _model_turn(practice, conversation, user_text, new, actions, confirmed, done, now, budget=None):
     for _ in range(MAX_TOOL_ROUNDS):
-        msg = _chat(practice, [system_message(practice, now)] + conversation + new)
+        msg = _chat(practice, [system_message(practice, now)] + conversation + new, budget)
         calls = msg.get("tool_calls") or []
         if not calls:
             text = (msg.get("content") or "").strip()

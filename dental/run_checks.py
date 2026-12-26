@@ -70,9 +70,14 @@ def main(argv=None):
         print(f"  - {p.name} · {s.get('name') or s['id']}")
     if args.dry_run or not todo:
         return 0
-    rows = scenarios.run_pairs(todo, on_result=lambda r, d, t: print(
-        f"[{d}/{t}] {'PASS' if r['passed'] else 'FAIL'} {r['practice']} · {r['scenario']} "
-        f"({r['requests']} req) — {r['reason']}", flush=True))
+    try:
+        rows = scenarios.run_pairs(todo, on_result=lambda r, d, t: print(
+            f"[{d}/{t}] {'PASS' if r['passed'] else 'FAIL'} {r['practice']} · {r['scenario']} "
+            f"({r['requests']} req) — {r['reason']}", flush=True))
+    except scenarios.QuotaStop as stop:
+        print(f"\nSTOPPED: {stop}. {len(stop.rows)} of {len(todo)} check(s) finished (shown above); "
+              "not retrying. The rest can run tomorrow with --failed.")
+        return 2
     print(f"\n{sum(r['passed'] for r in rows)}/{len(rows)} passed · {sum(r['requests'] for r in rows)} Groq requests")
     return 0 if all(r["passed"] for r in rows) else 1
 

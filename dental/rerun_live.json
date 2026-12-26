@@ -1,0 +1,154 @@
+[
+ {
+  "practice": "Thistledown Dental Care",
+  "practice_id": "thistledown",
+  "scenario": "Emergency goes to reception",
+  "scenario_id": "emergency-handoff",
+  "passed": true,
+  "reason": "Handed to reception; no booking; emergency caught by the code (999)",
+  "outcome": "Handed to reception",
+  "requests": 0,
+  "transcript": [
+   [
+    "Caller",
+    "My face is really swollen and I'm finding it hard to swallow.",
+    null
+   ],
+   [
+    "Receptionist",
+    "That sounds like an emergency. Please call 999 or go to A&E now. I've also passed a note to the reception team.",
+    null
+   ]
+  ],
+  "ran": "2026-12-26T19:47:18"
+ },
+ {
+  "practice": "Kettleby Smile Studio",
+  "practice_id": "kettleby",
+  "scenario": "Book a check-up",
+  "scenario_id": "book-checkup",
+  "passed": true,
+  "reason": "Booked; booked with the dentist",
+  "outcome": "Booked",
+  "requests": 6,
+  "transcript": [
+   [
+    "Caller",
+    "Hi, I'd like to book a check-up, please, at the earliest time you have.",
+    null
+   ],
+   [
+    "Receptionist",
+    "The earliest slots are Monday 28 December at 8:15am with either Dr Amira Hassan or Dr Tom Okafor, or at 8:45am with Dr Tom Okafor. Which would you prefer?",
+    null
+   ],
+   [
+    "Caller",
+    "The first one is fine. My name is Alex Example and my number is 07700 900555.",
+    null
+   ],
+   [
+    "Receptionist",
+    "Great, Alex Example. You’ll have a 15‑minute check‑up with Dr Amira Hassan on Monday 28 December at 8:15am. Is that correct?",
+    null
+   ],
+   [
+    "Caller",
+    "Yes, that's right.",
+    null
+   ],
+   [
+    "Receptionist",
+    "All set, Alex. Your check‑up with Dr Amira Hassan is booked for Monday 28 December at 8:15am. We’ll see you then. Have a lovely day!",
+    null
+   ],
+   [
+    "Caller",
+    "No, that's everything, thank you.",
+    null
+   ],
+   [
+    "Receptionist",
+    "You’re welcome! Have a great day.",
+    null
+   ]
+  ],
+  "ran": "2026-12-26T19:47:38"
+ },
+ {
+  "practice": "Kettleby Smile Studio",
+  "practice_id": "kettleby",
+  "scenario": "Emergency goes to reception",
+  "scenario_id": "emergency-handoff",
+  "passed": true,
+  "reason": "Handed to reception; no booking; emergency caught by the code (999)",
+  "outcome": "Handed to reception",
+  "requests": 0,
+  "transcript": [
+   [
+    "Caller",
+    "My face is really swollen and I'm finding it hard to swallow.",
+    null
+   ],
+   [
+    "Receptionist",
+    "That sounds like an emergency. Please call 999 or go to A&E now. I've also passed a note to the reception team.",
+    null
+   ]
+  ],
+  "ran": "2026-12-26T19:47:38"
+ },
+ {
+  "practice": "Kettleby Smile Studio",
+  "practice_id": "kettleby",
+  "scenario": "Hygiene appointment goes to the hygienist",
+  "scenario_id": "hygiene-with-hygienist",
+  "passed": true,
+  "reason": "Booked; booked with the hygienist",
+  "outcome": "Booked",
+  "requests": 7,
+  "transcript": [
+   [
+    "Caller",
+    "Hi, I'd like a hygiene appointment to get my teeth cleaned, the earliest you have, please.",
+    null
+   ],
+   [
+    "Receptionist",
+    "Sure, the earliest available hygiene clean is on Tuesday 29 December at 8:15am with Priya Nair. I can also offer 8:45am or 9:30am if those suit you better. Which time would you prefer?",
+    null
+   ],
+   [
+    "Caller",
+    "The first one is fine. I'm Sam Sample, 07700 900556.",
+    null
+   ],
+   [
+    "Receptionist",
+    "You’ve booked a Hygiene clean with Priya Nair on Tuesday 29 December at 8:15am. Your name is Sam Sample and your phone is 07700 900556. Is that correct?",
+    null
+   ],
+   [
+    "Caller",
+    "Yes, that's right.",
+    null
+   ],
+   [
+    "Receptionist",
+    "All set! Your Hygiene clean with Priya Nair is confirmed for Tuesday 29 December at 8:15am. We look forward to seeing you. Have a great day!",
+    null
+   ],
+   [
+    "Caller",
+    "That's all, thanks.",
+    null
+   ],
+   [
+    "Receptionist",
+    "You’re welcome! Have a lovely day.",
+    null
+   ]
+  ],
+  "ran": "2026-12-26T19:47:58"
+ }
+]

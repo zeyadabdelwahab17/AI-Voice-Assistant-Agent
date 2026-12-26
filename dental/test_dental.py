@@ -194,6 +194,10 @@ class Resp:
     def json(self):
         return self._p
 
+    @property
+    def text(self):
+        return json.dumps(self._p)
+
 
 def say(text):
     return Resp({"choices": [{"message": {"content": text}}]})
@@ -546,6 +550,34 @@ check("CLI: --restore-first-run brings back the first live run (6 of 10 passed)"
 check("CLI: --failed --dry-run lists the plan, no Groq", rc == 0 and "Thistledown Dental Care · Emergency goes to reception"
       in out.getvalue() and "1 check(s)" in out.getvalue())
 
+# ---------- daily quota: stop, don't retry ----------
+qcalls = {"n": 0}
+
+
+def daily_429(url, **kw):
+    qcalls["n"] += 1
+    return Resp({"error": {"message": "Rate limit reached on requests per day (RPD)"}}, 429, {"retry-after": "3600"})
+
+
+qsleeps = []
+with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), mock.patch.object(groq_http, "_send", daily_429):
+    try:
+        scenarios.run_pairs([(SC[3], T), (SC[0], T), (SC[1], T)], sleep=qsleeps.append, pause=0, save=False)
+        qstop = None
+    except scenarios.QuotaStop as e:
+        qstop = e
+check("daily quota: the run stops at the first check that needs the model, no retries",
+      qstop is not None and [r["scenario_id"] for r in qstop.rows] == ["emergency-handoff"]
+      and "Book a check-up" in qstop.at and qcalls["n"] == 1 and qsleeps == [])
+with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
+        mock.patch.object(groq_http, "_send", lambda url, **kw: Resp({}, 429, {"retry-after": "0.1"})):
+    try:
+        run_reply(T, [Resp({}, 429, {"retry-after": "0.1"})] * 2)
+    except agent.QuotaError:
+        check("a per-minute 429 is not treated as the daily quota", False)
+    except agent.LLMError:
+        check("a per-minute 429 is not treated as the daily quota", True)
+
 # ---------- the page (Streamlit AppTest, Groq mocked) ----------
 try:
     from streamlit.testing.v1 import AppTest
@@ -711,6 +743,170 @@ check("log: long text is clipped", len(long_call["transcript"][0][1]) == calllog
 raw = open(LOG, encoding="utf-8").read()
 check("log: no key or headers in the file", "FAKE" not in raw and "Bearer" not in raw and "Authorization" not in raw)
 
+
+# ---------- public mode (an online copy): caps, per-visitor log and diaries; off locally ----------
+from dental import public  # noqa: E402
+
+c = public.DailyRequests(today=lambda: day_box[0])
+day_box = [dt.date(2026, 12, 26)]
+b = public.Budget(c, 2)
+check("budget: takes up to the limit, then stops", [b.take(), b.take(), b.take()] == [True, True, False] and b.remaining() == 0)
+day_box[0] = dt.date(2026, 12, 27)
+check("budget: a new day starts again", b.remaining() == 2)
+with mock.patch.dict(os.environ, {"DENTAL_PUBLIC_DAILY_REQUESTS": "12", "DENTAL_PUBLIC_TURNS": "3", "DENTAL_PUBLIC": "1"}):
+    check("caps are settings, not code", public.daily_limit() == 12 and public.turn_limit() == 3 and public.enabled())
+with mock.patch.dict(os.environ, {"DENTAL_PUBLIC_DAILY_REQUESTS": "", "DENTAL_PUBLIC_TURNS": "x"}):
+    check("default caps: 30 requests a day, 6 turns a visitor", public.daily_limit() == 30 and public.turn_limit() == 6)
+check("public mode is off unless set", not public.enabled())
+
+empty = public.Budget(public.DailyRequests(), 0)
+sent_q = []
+with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
+        mock.patch.object(groq_http, "_send", lambda url, **kw: sent_q.append(1) or say("hi")):
+    try:
+        agent.reply(T, [], "When do you open?", now=NOW, budget=empty)
+        got = None
+    except agent.QuotaError as e:
+        got = str(e)
+check("budget used up: no Groq request, the resting message", got == public.RESTING and sent_q == [])
+with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), mock.patch.object(groq_http, "_send", boom):
+    em_text, _, _ = agent.reply(T, [], "It's been bleeding for an hour and it won't stop", now=NOW, budget=empty)
+check("budget used up: emergencies still get the 999 advice", em_text == emergency.REPLY_999)
+
+mem = []
+calllog.turn("m1", T, "Hello", "Hi", [], path=mem, now=at9)
+check("in-memory call log works and writes no file",
+      calllog.calls(day=at9.date(), path=mem)[0]["call"] == "m1" and len(mem) == 1)
+
+if AppTest:
+    from streamlit.runtime.caching import cache_resource_api  # noqa: F401
+    import streamlit as st_mod
+    APP = os.path.join(ROOT, "dental", "app.py")
+    log_file = calllog.default_path()
+    real_before = (diary.snapshot(T), diary.snapshot(K))
+    sends = []
+
+    def counted(url, **kw):
+        sends.append(1)
+        return fake_model(kw["json"])
+
+    def page(env):
+        with mock.patch.dict(os.environ, env):
+            st_mod.cache_resource.clear()
+            a = AppTest.from_file(APP, default_timeout=60).run()
+        return a
+
+    def typed(a, text, env):
+        with mock.patch.dict(os.environ, env), mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
+                mock.patch.object(groq_http, "_send", counted):
+            a.chat_input[0].set_value(text).run()
+
+    def info_texts(a):
+        return [x.value for x in a.info]
+
+    # locally (no DENTAL_PUBLIC), a tiny cap setting changes nothing: no notice, no cap, more than 6 turns
+    LOCAL = {"DENTAL_PUBLIC": "", "DENTAL_PUBLIC_DAILY_REQUESTS": "1", "DENTAL_PUBLIC_TURNS": "1"}
+    os.environ.update(LOCAL)
+    a = page(LOCAL)
+    for i in range(7):
+        typed(a, f"Is there parking? ({i})", LOCAL)
+    check("local: the public cap doesn't apply (7 turns with a cap of 1)",
+          not a.exception and len(a.chat_message) == 15 and public.NOTICE not in info_texts(a) and a.chat_input)
+
+    ON = {"DENTAL_PUBLIC": "1", "DENTAL_PUBLIC_DAILY_REQUESTS": "30", "DENTAL_PUBLIC_TURNS": "6"}
+    os.environ.update(ON)
+    log_before = open(log_file, encoding="utf-8").read() if os.path.exists(log_file) else ""
+    a = page(ON)
+    check("public: notice asks visitors not to give real details", public.NOTICE in info_texts(a) and not a.exception)
+    typed(a, "Hi, I'd like to book a check-up, please.", ON)
+    typed(a, "The first one is fine. My name is Alex Example and my number is 07700 900555.", ON)
+    typed(a, "Yes, that's right.", ON)
+    mine = a.session_state["visit_practices"]
+    check("public: the booking goes into this visitor's own diary only",
+          any(x["patient"] == "Alex Example" for x in diary.snapshot(mine[a.session_state["call_practice"]])[1])
+          and (diary.snapshot(T), diary.snapshot(K)) == real_before)
+    log_after = open(log_file, encoding="utf-8").read() if os.path.exists(log_file) else ""
+    check("public: nothing is written to the call log file", log_after == log_before
+          and len(a.session_state["call_events"]) >= 3)
+    a.session_state["view"] = "📋 Today's calls"
+    a.run()
+    check("public: Today's calls shows this visitor's call", not a.exception and len(a.expander) >= 1)
+    b2 = page(ON)
+    b2.session_state["view"] = "📋 Today's calls"
+    b2.run()
+    check("public: another visitor sees none of it",
+          not b2.exception and any("No calls yet" in t for t in info_texts(b2))
+          and not any("Alex Example" in m.value for m in b2.markdown))
+    a.session_state["view"] = "📞 Call"
+    a.run()
+    for i in range(3):
+        typed(a, f"Is there parking? ({i})", ON)
+    check("public: 6 caller turns per visitor, then a friendly end",
+          not a.exception and not a.chat_input and public.VISIT_DONE.format(n=6) in info_texts(a))
+    a.sidebar.button[0].click().run()
+    check("public: Reset doesn't give a visitor more turns", not a.chat_input)
+
+    # the shared daily cap: 3 requests for everyone; a turn that needs more stops with the resting message
+    TIGHT = {"DENTAL_PUBLIC": "1", "DENTAL_PUBLIC_DAILY_REQUESTS": "3", "DENTAL_PUBLIC_TURNS": "6"}
+    os.environ.update(TIGHT)
+    a = page(TIGHT)
+    sends.clear()
+    typed(a, "Hi, I'd like to book a check-up, please.", TIGHT)      # 2 requests
+    typed(a, "Hi, I'd like to book a check-up, please.", TIGHT)      # 1 left: stops part-way
+    check("public: the daily cap stops requests at the limit", len(sends) == 3 and not a.exception)
+    check("public: the visitor sees 'resting until tomorrow'",
+          any(public.RESTING in w.value for w in a.warning) or public.RESTING in info_texts(a))
+    a.run()
+    check("public: once the cap is reached the chat box is replaced by the message",
+          not a.chat_input and public.RESTING in info_texts(a))
+    other_visitor = AppTest.from_file(APP, default_timeout=60)
+    with mock.patch.dict(os.environ, TIGHT):
+        other_visitor.run()
+    check("public: the cap is shared by all visitors", not other_visitor.chat_input
+          and public.RESTING in info_texts(other_visitor))
+
+    # public checks: saved runs, one check per visit, never saved; no run-all buttons
+    os.environ.update(ON)
+    a = page(ON)
+    a.session_state["view"] = "🧪 Checks"
+    a.run()
+    keys = {x.key for x in a.button}
+    tables = [d.value for d in a.main.dataframe]
+    check("public checks: no run-all, run-selected or rerun buttons",
+          not a.exception and not {"run_all", "run_selected", "run_failed"} & keys and "run_one" in keys)
+    check("public checks: the saved first run (6/10) and the rerun (4/4) are shown",
+          [len(t) for t in tables[:2]] == [10, 4] and (tables[0]["Result"] == "✅ Pass").sum() == 6
+          and (tables[1]["Result"] == "✅ Pass").all())
+    last_before = open(scenarios.LAST_PATH, encoding="utf-8").read() if os.path.exists(scenarios.LAST_PATH) else ""
+    a.selectbox(key="one_scenario").set_value("book-checkup")
+    a.selectbox(key="one_practice").set_value("kettleby")
+    with mock.patch.dict(os.environ, ON), mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
+            mock.patch.object(groq_http, "_send", counted), mock.patch.object(scenarios, "PAUSE", 0):
+        a.run()
+        a.button(key="run_one").click().run()
+    last_after = open(scenarios.LAST_PATH, encoding="utf-8").read() if os.path.exists(scenarios.LAST_PATH) else ""
+    check("public checks: one check runs and isn't saved",
+          not a.exception and len(a.main.dataframe[-1].value) == 1 and last_after == last_before)
+    check("public checks: only one per visit", a.button(key="run_one").disabled)
+
+    # Turn into test online: a download, the server's scenarios file is not touched
+    sc_before = open(scenarios.PATH, encoding="utf-8").read()
+    a = page(ON)
+    with mock.patch.dict(os.environ, ON), mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
+            mock.patch.object(groq_http, "_send", lambda url, **kw: Resp({}, 500)):
+        a.chat_input[0].set_value("Can I get a crown quote?").run()
+    a.session_state["view"] = "📋 Today's calls"
+    a.run()
+    tt = [x for x in a.button if str(x.key).startswith("tt_")]
+    if tt:
+        tt[0].click().run()
+        a.button(key="draft_save").click().run()
+    check("public: Turn into test gives a download, nothing saved on the server",
+          bool(tt) and not a.exception and a.session_state["draft_download"].startswith("- id:")
+          and open(scenarios.PATH, encoding="utf-8").read() == sc_before)
+    st_mod.cache_resource.clear()
+    for k in ON:
+        os.environ.pop(k, None)
 
 print(f"\n{len(failures)} failed: {failures}" if failures else "\nAll dental tests passed")
 sys.exit(1 if failures else 0)
