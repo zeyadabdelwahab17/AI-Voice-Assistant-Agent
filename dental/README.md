@@ -31,7 +31,10 @@ The private prices are made up for the demo.
 built from the practice file for the next 5 open days, with some slots already taken.
 - Only real free times that fit the whole service can be booked, with a clinician who does it (a
   hygiene clean goes to the hygienist).
-- Booking, moving and cancelling need a "yes" from the caller first.
+- Booking, moving and cancelling need a "yes" from the caller first. Before that yes, the receptionist
+  asks ("Shall I book you in for a hygiene clean on Tuesday at 10am?"). A reply that says "you've
+  booked", "it's been moved" or "I've cancelled" when the diary hasn't changed is caught by the code:
+  the model is asked once to rephrase it as a question, and if it still claims, a fixed question is used.
 - Moving or cancelling needs the caller's name and phone number to match.
 - A caller who already has an appointment isn't double-booked by mistake.
 - If a day has nothing free, the diary returns the next free times instead of a dead end.

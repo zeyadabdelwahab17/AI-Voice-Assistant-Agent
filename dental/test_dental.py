@@ -440,7 +440,7 @@ with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
         mock.patch.object(groq_http, "_send", lambda url, **kw: say("The reception team will call you back soon.")):
     _, acts, _ = agent.reply(T, earlier, "Thanks", now=NOW)
 check("already handed off earlier in the call: no extra hand-off", acts == [])
-txt, acts, _, _ = run_reply(T, [say("Your check-up is booked for Monday.")])
+txt, acts, _, _ = run_reply(T, [say("Your check-up is on Monday at 9am.")])
 check("ordinary reply: no hand-off added", acts == [])
 
 # ---------- Groq failing mid-turn keeps what already happened ----------
@@ -549,6 +549,47 @@ check("CLI: --restore-first-run brings back the first live run (6 of 10 passed)"
       and len(scenarios.failed_pairs(ALL_SC, P, LAST)) == 4 and "6 of 10 passed" in out2.getvalue())
 check("CLI: --failed --dry-run lists the plan, no Groq", rc == 0 and "Thistledown Dental Care · Emergency goes to reception"
       in out.getvalue() and "1 check(s)" in out.getvalue())
+
+# ---------- ask before doing: never "you've booked" before the caller's yes ----------
+FC = agent.false_claim
+hyg_claim = ("You've booked a Hygiene clean with Priya Nair on Tuesday 29 December at 8:15am. "
+             "Your name is Sam Sample and your phone is 07700 900556. Is that correct?")
+check("claim check: 'You've booked' before anything was booked", FC(hyg_claim, set()))
+check("claim check: fine once the booking really happened", not FC(hyg_claim, {"book_appointment"}))
+check("claim check: a 'Shall I book you in' question is fine",
+      not FC("Shall I book you in for a hygiene clean with Priya Nair on Tuesday 29 December at 8:15am?", set()))
+check("claim check: an existing appointment can be mentioned", not FC("You have a check-up booked on Monday at 9am.", set()))
+check("claim check: moving and cancelling too",
+      FC("Your appointment has been moved to Friday at 2pm.", set()) and FC("I've cancelled your appointment.", set())
+      and FC("I've rescheduled it for Thursday.", {"book_appointment"}) and not FC("Shall I cancel it?", set())
+      and not FC("I've cancelled your appointment.", {"cancel_appointment"}))
+check("claim check: 'all set' with nothing done", FC("You're all set for Tuesday!", set()))
+check("prompt asks 'Shall I…?' before booking, moving or cancelling",
+      "Shall I book you in" in agent.PROMPT and "never say it is" in agent.PROMPT)
+
+question = "Shall I book you in for a hygiene clean with Priya Nair on Tuesday 29 December at 8:15am?"
+txt, acts, sent, _ = run_reply(K, [say(hyg_claim), say(question)], "The first one is fine. I'm Sam Sample, 07700 900556.")
+check("false claim: asked again once, the caller hears the question", txt == question and len(sent) == 2
+      and sent[1]["messages"][-1]["content"] == agent.ASK_FIRST_NOTE and acts[-1]["tool"] == "ask_first_guard")
+check("false claim: nothing booked", not any(b["patient"] == "Sam Sample" for b in diary.snapshot(K)[1]))
+txt, _, sent, _ = run_reply(K, [say(hyg_claim), say("You've booked it, all done!")], "The first one is fine.")
+check("false claim twice: a fixed question instead", txt == agent.ASK_FIRST_LINE and len(sent) == 2)
+txt, _, sent, _ = run_reply(T, [say("Your appointment has been moved to Friday at 2pm."), say("Shall I move it to Friday at 2pm?")],
+                            "Friday at 2 please")
+check("false claim on a move: becomes a question", txt == "Shall I move it to Friday at 2pm?")
+booked_conv = [{"role": "user", "content": "Yes please"},
+               {"role": "assistant", "content": "", "tool_calls": [{"id": "b1", "type": "function",
+                "function": {"name": "book_appointment", "arguments": "{}"}}]},
+               {"role": "tool", "tool_call_id": "b1", "content": json.dumps({"booked": True})},
+               {"role": "assistant", "content": "Done."}]
+with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
+        mock.patch.object(groq_http, "_send", lambda url, **kw: say("You're all booked in for Tuesday. Have a lovely day!")):
+    txt, acts, _ = agent.reply(K, list(booked_conv), "Thanks, that's all.", now=NOW)
+check("after a real booking, 'you're booked' is left alone", txt.startswith("You're all booked") and acts == [])
+refused_conv = [dict(m) for m in booked_conv]
+refused_conv[2] = {"role": "tool", "tool_call_id": "b1", "content": json.dumps(agent.NEEDS_YES)}
+check("a booking the yes-check refused doesn't count as done", agent._writes_done(refused_conv) == set()
+      and agent._writes_done(booked_conv) == {"book_appointment"})
 
 # ---------- daily quota: stop, don't retry ----------
 qcalls = {"n": 0}

@@ -26,6 +26,20 @@ HANDOVER_LINE = "I'll pass that to the reception team and they'll call you back.
 NO_PRICE_LINE = "I'm sorry, I don't have that price to hand. " + HANDOVER_LINE
 REQUESTS = {"count": 0}
 DROPPED_LINE = "Sorry, I had a connection problem there."
+ASK_FIRST_LINE = "Just to check before I go ahead: shall I do that for you?"
+ASK_FIRST_NOTE = ("Your last reply said something was booked, moved or cancelled, but nothing has been done yet: "
+                  "the caller hasn't said yes. Rewrite it as one short question asking them to confirm "
+                  "(e.g. \"Shall I book you in for ...?\"). Don't call any tool.")
+# a reply saying a booking/move/cancellation is done (checked against what the tools really did)
+DONE_CLAIM = {
+    "book_appointment": re.compile(r"\b(you'?ve|you have|i'?ve|i have)( now| just| successfully)? booked\b"
+                                   r"|\byou'?re( now| all)? booked\b|\b(is|has been|have been|is now) booked\b", re.I),
+    "move_appointment": re.compile(r"\b(you'?ve|you have|i'?ve|i have)( now| just| successfully)? (moved|rescheduled)\b"
+                                   r"|\b(is|has been|have been|is now) (moved|rescheduled)\b", re.I),
+    "cancel_appointment": re.compile(r"\b(you'?ve|you have|i'?ve|i have)( now| just| successfully)? cancell?ed\b"
+                                     r"|\b(is|has been|have been|is now) cancell?ed\b", re.I),
+    None: re.compile(r"\b(has been|have been|is now) confirmed\b|\ball (set|booked)\b", re.I),
+}
 # A reply that promises a hand-off. If no hand-off happened, the code makes one (see reply()).
 HANDOFF_CLAIM = re.compile(
     r"\b(hand(ing)?|pass(ing)?|put(ting)?) (this|that|it|you|your (request|details|question|message)) "
@@ -59,8 +73,10 @@ Diary rules (always follow):
   call check_availability straight away and offer options, (3) once they pick a time, full name and
   UK phone number, (4) confirm, then book. Use whatever the caller already told you; never ask
   again for something they've answered.
-- Before booking, moving or cancelling, read back the key details in one sentence and get a clear
-  yes. Then call the tool and confirm what the tool says actually happened.
+- Before booking, moving or cancelling, ask ONE question with the key details and wait for a clear
+  yes, e.g. "Shall I book you in for a hygiene clean with Priya on Tuesday the 29th at 10am?" or
+  "Shall I move it to ...?" / "Shall I cancel ...?". Until the tool has done it, never say it is
+  booked, moved, cancelled, confirmed or all set. After the yes, call the tool and say what it did.
 - Moving = move_appointment (never book a new time for a move). To move or cancel, first call
   find_appointments with the caller's name and phone number. Only discuss appointments it
   returns; never reveal other patients' details.
@@ -251,6 +267,22 @@ def _chat(practice, messages, budget=None):
         raise LLMError("Sorry, I had a problem there. Could you say that again?")
 
 
+def _writes_done(messages):
+    """Write tools that really succeeded so far in this call."""
+    ok_ids = {m.get("tool_call_id") for m in messages
+              if m.get("role") == "tool" and '"error"' not in (m.get("content") or "")}
+    return {c["function"]["name"] for m in messages if m.get("role") == "assistant"
+            for c in m.get("tool_calls") or [] if c["function"]["name"] in WRITE_TOOLS and c["id"] in ok_ids}
+
+
+def false_claim(text, done):
+    """True if the reply says a booking/move/cancellation happened that the tools didn't do."""
+    for tool, rx in DONE_CLAIM.items():
+        if rx.search(text) and (not done if tool is None else tool not in done):
+            return True
+    return False
+
+
 def _handed_before(conversation):
     """True if this call already went to reception (a hand-off tool call or a code-made hand-off)."""
     fixed = {emergency.REPLY_999, emergency.REPLY_111, NO_PRICE_LINE}
@@ -309,6 +341,16 @@ def _model_turn(practice, conversation, user_text, new, actions, confirmed, done
             text = (msg.get("content") or "").strip()
             if not text:
                 raise LLMError("Sorry, I didn't catch that. Could you say it again?")
+            if false_claim(text, _writes_done(conversation + new)):
+                # it said "you've booked" before anything was booked: ask once for a question instead
+                log.warning("Reply claimed a booking/move/cancellation that didn't happen; asking again")
+                again = _chat(practice, [system_message(practice, now)] + conversation + new
+                              + [{"role": "assistant", "content": text}, {"role": "system", "content": ASK_FIRST_NOTE}],
+                              budget)
+                retry = (again.get("content") or "").strip()
+                ok = retry and not again.get("tool_calls") and not false_claim(retry, _writes_done(conversation + new))
+                text = retry if ok else ASK_FIRST_LINE
+                actions.append({"tool": "ask_first_guard", "ok": True, "result": {"rephrased": bool(ok)}})
             bad = unknown_prices(practice, text)
             if bad:   # the model quoted an amount that isn't in the practice file: never say it
                 log.warning("Price guard blocked a reply (%d unknown amount(s))", len(bad))
