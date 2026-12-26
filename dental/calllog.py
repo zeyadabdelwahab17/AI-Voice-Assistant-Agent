@@ -55,6 +55,10 @@ def compact(actions):
     kept = []
     for a in actions or []:
         item = {"tool": a.get("tool"), "ok": bool(a.get("ok"))}
+        if a.get("by"):
+            item["by"] = a["by"]                       # "code": made by our code, not the model
+        if a.get("emergency"):
+            item["emergency"], item["emergency_reason"] = a["emergency"], a.get("reason", "")
         if a.get("error"):
             item["error"] = _clip(a["error"])
         if a.get("tool") == "hand_over_to_reception":
@@ -82,11 +86,16 @@ def people(actions):
     return out
 
 
-def turn(call_id, practice, caller, reply, actions, via="typed", ms=None, path=None, now=None):
-    """One caller turn. actions: the list agent.reply returned."""
-    _write({"call": call_id, "practice": practice.id, "practice_name": practice.name, "kind": "turn",
-            "via": via, "caller": _clip(caller), "reply": _clip(reply), "actions": compact(actions),
-            "people": people(actions), "ms": ms}, path, now)
+def turn(call_id, practice, caller, reply, actions, via="typed", ms=None, path=None, now=None,
+         error=None, stage=None):
+    """One caller turn. actions: the list agent.reply returned. A turn that failed part-way passes
+    error (the user-safe message) + stage, and the actions that already happened before the failure."""
+    event = {"call": call_id, "practice": practice.id, "practice_name": practice.name, "kind": "turn",
+             "via": via, "caller": _clip(caller), "reply": _clip(reply), "actions": compact(actions),
+             "people": people(actions), "ms": ms}
+    if error:
+        event.update(error=_clip(error), stage=stage or "assistant")
+    _write(event, path, now)
 
 
 def error(call_id, practice, message, stage, caller=None, via=None, path=None, now=None):
@@ -122,12 +131,17 @@ def summarize(events):
     events = sorted(events, key=lambda e: e["ts"])
     first = events[0]
     transcript, outcomes, handoffs, failures, issues, done = [], [], [], [], [], []
+    by_code, emergencies = [], []
     for e in events:
         if e["kind"] == "start" and e.get("greeting"):
             transcript.append(("Receptionist", e["greeting"], None))
         elif e["kind"] == "turn":
             transcript.append(("Caller", e.get("caller", ""), e.get("via")))
-            transcript.append(("Receptionist", e.get("reply", ""), None))
+            if e.get("error"):
+                transcript.append(("System", e["error"], None))
+                failures.append(f"{STAGE_NAMES.get(e.get('stage'), e.get('stage'))}: {e['error']}")
+            else:
+                transcript.append(("Receptionist", e.get("reply", ""), None))
             for a in e.get("actions") or []:
                 label = _OUTCOME_OF_TOOL.get(a.get("tool"))
                 if a.get("ok") and label:
@@ -135,6 +149,10 @@ def summarize(events):
                         outcomes.append(label)
                     if label == HANDED:
                         handoffs.append(a.get("reason") or "No reason given")
+                        if a.get("by") == "code":
+                            by_code.append(a.get("reason") or "")
+                        if a.get("emergency"):
+                            emergencies.append(f"{a['emergency']}: {a.get('emergency_reason', '')}")
                     elif a.get("detail"):
                         done.append(f"{label}: {a['detail']}")
                 elif not a.get("ok") and a.get("error") and not a["error"].startswith("Not done yet"):
@@ -150,7 +168,8 @@ def summarize(events):
     return {"call": first["call"], "practice": first.get("practice"), "practice_name": first.get("practice_name"),
             "started": first["ts"], "ended": events[-1]["ts"], "turns": turns, "outcomes": outcomes,
             "outcome": " · ".join(outcomes), "handoff_reasons": handoffs, "failure_reasons": failures,
-            "issues": issues, "done": done, "transcript": transcript}
+            "issues": issues, "done": done, "transcript": transcript,
+            "caught_by_code": by_code, "emergencies": emergencies}
 
 
 def events_of(call_id, path=None):

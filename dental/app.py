@@ -145,10 +145,14 @@ def calls_view(all_practices):
         label = (f"{icons} {s['started'][11:16]} · {s['practice_name']} · {s['outcome']} · "
                  f"{s['turns']} turn{'s' if s['turns'] != 1 else ''}")
         with st.expander(plain(label)):
+            for line in s["emergencies"]:
+                st.markdown("🚨 **Emergency caught by the code (" + plain(line.split(":")[0]) + "):** "
+                            + plain(line.split(":", 1)[1].strip()))
             for line in s["done"]:
                 st.markdown("✅ " + plain(line))
             for r in s["handoff_reasons"]:
-                st.markdown("🙋 **Handed to reception:** " + plain(r))
+                tag = " (by the code)" if r in s["caught_by_code"] else ""
+                st.markdown(f"🙋 **Handed to reception{tag}:** " + plain(r))
             for r in s["failure_reasons"]:
                 st.markdown("⚠️ **Failed:** " + plain(r))
             for r in s["issues"]:
@@ -223,7 +227,7 @@ def draft_editor(summary, all_practices):
 
 
 def checks_view(all_practices):
-    """Saved scenarios, the run button, and the pass/fail table for every practice."""
+    """Saved scenarios; run all (default set), a chosen few, or the ones that failed last time."""
     ss = st.session_state
     st.title("🧪 Checks")
     try:
@@ -231,35 +235,65 @@ def checks_view(all_practices):
     except scenarios.ScenarioError as e:
         st.error("dental/scenarios.yaml has a problem: " + plain(e))
         return
-    st.dataframe([{"Scenario": x.get("name") or x["id"], "Caller lines": len(x["caller"]),
-                   "Expected": scenarios.describe(x["expect"]), "Source": x.get("source", "")} for x in items],
-                 hide_index=True, width="stretch")
-    lines, typical, high = scenarios.estimate(items, len(all_practices))
-    minutes = max(1, round(typical * 1600 / 8000 + lines * scenarios.PAUSE / 60))
-    st.caption(f"One full run = {len(items)} scenarios × {len(all_practices)} practices = {lines} caller lines, "
-               f"about {typical} Groq requests ({lines}–{high}) of the free tier's ~100 a day, "
-               f"and about {minutes} minutes (8,000 tokens/minute limit). Each run uses a fresh copy of each "
-               "diary; the real diaries aren't touched.")
-    if st.button("▶ Run checks on all practices", type="primary", disabled=not items):
-        rows = []
-        with st.status("Running checks…", expanded=True) as box:
+    plist = list(all_practices.values())
+    st.dataframe([{"Scenario": x.get("name") or x["id"], "Set": "optional" if x.get("optional") else "default",
+                   "Caller lines": len(x["caller"]), "Expected": scenarios.describe(x["expect"]),
+                   "Source": x.get("source", "")} for x in items], hide_index=True, width="stretch")
+
+    def cost(todo):
+        lines, typical, high = scenarios.estimate(todo)
+        minutes = max(1, round(typical * 1600 / 8000 + lines * scenarios.PAUSE / 60))
+        return f"{len(todo)} check{'s' if len(todo) != 1 else ''}, about {typical} Groq requests (up to {high}), ~{minutes} min"
+
+    todo, label = None, None
+    everything = scenarios.pairs(scenarios.default_set(items), plist)
+    c1, c2 = st.columns([1, 1], vertical_alignment="center")
+    if c1.button("▶ Run checks on all practices", type="primary", disabled=not everything, key="run_all"):
+        todo, label = everything, "all practices"
+    c2.caption(cost(everything) + " · the default set (optional scenarios left out) · free tier ≈ 100 requests/day")
+
+    with st.expander("Run selected (for a short run)", expanded=False):
+        names = {x["id"]: x.get("name") or x["id"] for x in items}
+        pick_s = st.multiselect("Scenarios", list(names), format_func=names.get, key="pick_scenarios")
+        pick_p = st.multiselect("Practices", list(all_practices), default=list(all_practices),
+                                format_func=lambda i: all_practices[i].name, key="pick_practices")
+        chosen = scenarios.pairs([x for x in items if x["id"] in pick_s], [all_practices[i] for i in pick_p])
+        st.caption(cost(chosen) if chosen else "Pick at least one scenario and one practice.")
+        if st.button("▶ Run selected", disabled=not chosen, key="run_selected"):
+            todo, label = chosen, "selected"
+    failed = scenarios.failed_pairs(items, plist)
+    if failed:
+        f1, f2 = st.columns([1, 1], vertical_alignment="center")
+        if f1.button(f"↻ Rerun the {len(failed)} that failed", key="run_failed"):
+            todo, label = failed, "failed"
+        f2.caption(cost(failed) + " · " + ", ".join(f"{p.name} · {x.get('name') or x['id']}" for x, p in failed))
+    st.caption("Each check uses a fresh copy of the practice's diary; the real diaries aren't touched. "
+               "Pass/fail comes from the diary and the call outcome, not from what the model says.")
+
+    if todo:
+        with st.status(f"Running {len(todo)} checks…", expanded=True) as box:
             def progress(row, done, total):
                 box.update(label=f"Running checks… {done}/{total}")
                 box.write(("✅ " if row["passed"] else "❌ ") + plain(f"{row['practice']} · {row['scenario']}"))
-            rows = scenarios.run_all(items, list(all_practices.values()), on_result=progress)
+            ss.check_results = scenarios.run_pairs(todo, on_result=progress)
+            ss.check_label = label
+            rows = ss.check_results
             box.update(label=f"Done: {sum(r['passed'] for r in rows)}/{len(rows)} passed", state="complete")
-        ss.check_results = rows
+        st.rerun()                        # redraw the buttons, so "Rerun the N that failed" is up to date
     rows = ss.get("check_results")
+    title = f"This run ({ss.get('check_label')})"
+    if not rows:
+        rows, title = scenarios.load_last(), "Latest saved results"
     if rows:
-        st.markdown(f"**{sum(r['passed'] for r in rows)} of {len(rows)} passed** · "
-                    f"{sum(r['requests'] for r in rows)} Groq requests used")
+        st.markdown(f"**{title}: {sum(r['passed'] for r in rows)} of {len(rows)} passed** · "
+                    f"{sum(r.get('requests', 0) for r in rows)} Groq requests used")
         st.dataframe([{"Practice": r["practice"], "Scenario": r["scenario"],
                        "Result": "✅ Pass" if r["passed"] else "❌ Fail", "Reason": r["reason"]} for r in rows],
                      hide_index=True, width="stretch")
         with st.expander("Transcripts"):
             for r in rows:
                 st.markdown(("✅ " if r["passed"] else "❌ ") + "**" + plain(f"{r['practice']} · {r['scenario']}") + "**")
-                for who, text, _ in r["transcript"]:
+                for who, text, _ in r.get("transcript", []):
                     st.markdown(f"**{who}:** " + plain(text))
 
 
@@ -344,6 +378,12 @@ def run():
                        state="complete")
     except (STTError, LLMError) as e:
         counter.release()
+        done_already = getattr(e, "actions", None)
+        if done_already:     # Groq failed after the diary changed: log what happened, then the error
+            log_start(practice)
+            calllog.turn(ss.call_id, practice, text, "", done_already, via=via, error=str(e), stage=stage)
+            ss.notice = str(e)
+            st.rerun()
         stop(str(e), stage)
     log_start(practice)
     calllog.turn(ss.call_id, practice, text, answer, actions, via=via, ms=ms)

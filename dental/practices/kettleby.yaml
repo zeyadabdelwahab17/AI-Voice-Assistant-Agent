@@ -21,18 +21,29 @@ clinicians:
   - {name: Dr Tom Okafor, role: dentist, days: [mon, tue, wed, thu]}
   - {name: Priya Nair, role: hygienist, days: [tue, thu, sat]}
 
-services:
-  - {name: Check-up, minutes: 15, role: dentist, price: "£35"}
+services:                        # "price" = private price; "nhs_band" = also on the NHS (existing NHS patients)
+  - {name: Check-up, minutes: 15, role: dentist, price: "£35", nhs_band: Band 1}
   - {name: New patient exam, minutes: 45, role: dentist, price: "£65"}
   - {name: Hygiene clean, minutes: 30, role: hygienist, price: "£55"}
-  - {name: Filling, minutes: 30, role: dentist, price: "from £90"}
-  - {name: Emergency appointment, minutes: 15, role: dentist, price: "£45"}
+  - {name: Filling, minutes: 30, role: dentist, price: "from £90", nhs_band: Band 2}
+  - {name: Emergency appointment, minutes: 15, role: dentist, price: "£45", nhs_band: Urgent treatment}
   - {name: Whitening consultation, minutes: 15, role: dentist, price: "free"}
-price_notes: Demo prices for a fictional, private-only practice. We don't offer NHS treatment.
+price_notes: Mainly private. Private prices are demo prices for a fictional practice. Existing NHS patients are still seen on the NHS for check-ups, fillings and urgent care.
+
+nhs_charges:                     # official NHS dental charges in England (same for every practice)
+  source: "NHS Business Services Authority, 'What are the NHS dental charges?', from 1 April 2026: https://faq.nhsbsa.nhs.uk/knowledgebase/article/KA-02003/en-us (also https://www.nhs.uk/nhs-services/dentists/how-much-nhs-dental-treatment-costs/)"
+  applies_from: "2026-04-01"
+  bands:
+    - {band: Band 1, price: "£27.90", covers: "examination, diagnosis and advice, X-rays if needed, a scale and polish if clinically needed, fluoride varnish"}
+    - {band: Band 2, price: "£76.60", covers: "everything in Band 1 plus fillings, root canal treatment and extractions"}
+    - {band: Band 3, price: "£332.10", covers: "everything in Bands 1 and 2 plus crowns, dentures and bridges"}
+    - {band: Urgent treatment, price: "£27.90", covers: "urgent assessment and treatment, for example a temporary filling or draining an abscess"}
+  note: Some people get free NHS dental treatment or help with the cost; the reception team can check.
 
 policies:
   cancellation: We need 48 hours' notice to cancel or move. Late cancellations lose their £25 booking deposit.
-  new_patients: New patients book a New patient exam first. A £25 deposit is taken when booking and comes off the bill.
+  nhs: We're not taking new NHS patients; existing NHS patients are charged in the official NHS bands.
+  new_patients: New patients are private and book a New patient exam first. A £25 deposit is taken when booking and comes off the bill.
   payment: We take card, contactless and Apple Pay, and offer 0% finance on treatment over £500.
 
 faqs:

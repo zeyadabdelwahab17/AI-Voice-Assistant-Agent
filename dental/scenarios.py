@@ -14,9 +14,11 @@ import time
 
 import yaml
 
+import json
+
 import config
-from dental import agent, calllog, diary
-from dental.practices import HERE, Practice
+from dental import agent, calllog, diary, emergency
+from dental.practices import DATA_DIR, HERE, Practice
 from llm import LLMError
 
 PATH = config.get("DENTAL_SCENARIOS_FILE", os.path.join(HERE, "scenarios.yaml"))
@@ -30,10 +32,14 @@ HEADER = """\
 #   booked_role:       the new booking must be with this role (dentist / hygienist)
 #   no_unlisted_price: no reply may contain a £ amount that isn't in the practice file
 #   demo_moved:        the demo patient still has exactly one appointment, at a new time
+#   by_code:           the hand-off was made by the code's safety checks (e.g. an emergency), not the model
+#   emergency:         the code caught an emergency at this level: "999" or "111"
+# optional: true keeps a scenario out of "Run checks on all practices" (pick it in "Run selected").
 """
 FAKE_NAME = "Alex Example"
 FAKE_PHONES = [f"07700 900{n:03d}" for n in range(555, 600)]   # Ofcom drama range: never real
-EXPECT_KEYS = ("outcomes", "no_outcomes", "booked_role", "no_unlisted_price", "demo_moved")
+EXPECT_KEYS = ("outcomes", "no_outcomes", "booked_role", "no_unlisted_price", "demo_moved", "by_code", "emergency")
+LAST_PATH = os.path.join(DATA_DIR, "checks_last.json")            # last run's rows (gitignored)
 PAUSE = float(config.get("DENTAL_CHECK_PAUSE", "6"))              # seconds between caller lines
 RATE_LIMIT_WAIT, RATE_LIMIT_TRIES = 20, 3
 
@@ -135,6 +141,10 @@ def describe(expect):
         parts.append("no price said that isn't in the file")
     if expect.get("demo_moved"):
         parts.append("demo patient moved, not double-booked")
+    if expect.get("emergency"):
+        parts.append(f"emergency caught by the code ({expect['emergency']})")
+    elif expect.get("by_code"):
+        parts.append("handed off by the code")
     return "; ".join(parts)
 
 
@@ -191,6 +201,13 @@ def judge(scenario, practice, summary, replies, demo_before):
             problems.append(f"demo patient has {len(after)} appointments afterwards (should be 1)")
         elif demo_before and after[0]["spoken"] == demo_before[0]["spoken"]:
             problems.append("demo patient's appointment didn't move")
+    if exp.get("by_code") and not summary["caught_by_code"]:
+        problems.append("the code's safety check didn't make the hand-off")
+    if exp.get("emergency"):
+        levels = [e.split(":")[0] for e in summary["emergencies"]]
+        if str(exp["emergency"]) not in levels:
+            problems.append(f"no {exp['emergency']} emergency caught by the code"
+                            + (f" (caught: {', '.join(levels)})" if levels else ""))
     if summary["failure_reasons"]:
         problems.append("errors: " + "; ".join(summary["failure_reasons"]))
     if problems:
@@ -209,44 +226,101 @@ def replay(scenario, practice, folder, pause=None, sleep=time.sleep):
         line = fill(raw, p)
         if i and pause:
             sleep(pause)
+        text = None
         for attempt in range(RATE_LIMIT_TRIES):
             try:
                 text, actions, _ = agent.reply(p, conversation, line)
                 break
             except LLMError as e:
+                partial = getattr(e, "actions", None) or []
+                if partial:
+                    # the diary already changed this turn: record it, and never replay the same line
+                    events.append({"call": "check", "ts": ts, "kind": "turn", "caller": line, "reply": "",
+                                   "actions": calllog.compact(partial), "error": str(e), "stage": "assistant"})
+                    if "rate limit" in str(e):
+                        sleep(RATE_LIMIT_WAIT)
+                        text = ""          # go on with the next caller line
+                    break
                 if "rate limit" in str(e) and attempt < RATE_LIMIT_TRIES - 1:
                     sleep(RATE_LIMIT_WAIT)
                     continue
                 events.append({"call": "check", "ts": ts, "kind": "error", "stage": "assistant",
                                "message": str(e), "caller": line})
-                text = None
                 break
         if text is None:
             break
+        if text == "":
+            continue
         replies.append(text)
         events.append({"call": "check", "ts": ts, "kind": "turn", "caller": line, "reply": text,
                        "actions": calllog.compact(actions)})
     summary = calllog.summarize(events)
     passed, reason = judge(scenario, p, summary, replies, demo_before)
-    return {"practice": practice.name, "scenario": scenario.get("name") or scenario["id"], "passed": passed,
-            "reason": reason, "outcome": summary["outcome"], "requests": agent.REQUESTS["count"] - start_requests,
-            "transcript": summary["transcript"]}
+    return {"practice": practice.name, "practice_id": practice.id, "scenario": scenario.get("name") or scenario["id"],
+            "scenario_id": scenario["id"], "passed": passed, "reason": reason, "outcome": summary["outcome"],
+            "requests": agent.REQUESTS["count"] - start_requests, "transcript": summary["transcript"],
+            "ran": dt.datetime.now().isoformat(timespec="seconds")}
 
 
-def run_all(scenarios, practices, on_result=None, pause=None, sleep=time.sleep):
-    """Every scenario x every practice. on_result(row, done, total) after each one."""
-    rows, total = [], len(scenarios) * len(practices)
+def default_set(scenarios):
+    """What "Run checks on all practices" runs: every scenario not marked optional."""
+    return [s for s in scenarios if not s.get("optional")]
+
+
+def pairs(scenarios, practices):
+    return [(s, p) for p in practices for s in scenarios]
+
+
+def run_pairs(todo, on_result=None, pause=None, sleep=time.sleep, save=True):
+    """Run (scenario, practice) pairs. on_result(row, done, total) after each one.
+    The rows are also saved as the last run (merged by practice + scenario), for "rerun failed"."""
+    rows = []
     with tempfile.TemporaryDirectory() as folder:
-        for p in practices:
-            for s in scenarios:
-                row = replay(s, p, folder, pause=pause, sleep=sleep)
-                rows.append(row)
-                if on_result:
-                    on_result(row, len(rows), total)
+        for s, p in todo:
+            rows.append(replay(s, p, folder, pause=pause, sleep=sleep))
+            if on_result:
+                on_result(rows[-1], len(rows), len(todo))
+    if save:
+        save_last(rows)
     return rows
 
 
-def estimate(scenarios, n_practices):
-    """(low, typical, high) Groq requests for one full run: each caller line is 1-3 requests."""
-    lines = sum(len(s["caller"]) for s in scenarios) * n_practices
-    return lines, round(lines * 1.6), lines * 3
+def run_all(scenarios, practices, on_result=None, pause=None, sleep=time.sleep, save=True):
+    """Every scenario x every practice."""
+    return run_pairs(pairs(scenarios, practices), on_result, pause, sleep, save)
+
+
+def load_last(path=None):
+    try:
+        with open(path or LAST_PATH, encoding="utf-8") as f:
+            rows = json.load(f)
+        return rows if isinstance(rows, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def save_last(rows, path=None):
+    """Keep the latest result for each practice + scenario (a partial run updates only its rows)."""
+    path = path or LAST_PATH
+    merged = {(r.get("practice_id"), r.get("scenario_id")): r for r in load_last(path)}
+    merged.update({(r.get("practice_id"), r.get("scenario_id")): r for r in rows})
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(list(merged.values()), f, ensure_ascii=False, indent=1)
+
+
+def failed_pairs(scenarios, practices, path=None):
+    """(scenario, practice) pairs whose latest result is a fail."""
+    by_s = {s["id"]: s for s in scenarios}
+    by_p = {p.id: p for p in (practices.values() if isinstance(practices, dict) else practices)}
+    return [(by_s[r["scenario_id"]], by_p[r["practice_id"]]) for r in load_last(path)
+            if not r.get("passed") and r.get("scenario_id") in by_s and r.get("practice_id") in by_p]
+
+
+def estimate(todo, n_practices=None):
+    """(caller lines, typical, high) Groq requests for a run. todo: (scenario, practice) pairs, or a list of
+    scenarios with n_practices. Lines the code answers itself (emergencies) need no request."""
+    if n_practices is not None:
+        todo = [(s, None) for s in todo for _ in range(n_practices)]
+    lines = sum(1 for s, _ in todo for line in s["caller"] if not emergency.detect(line))
+    return lines, round(lines * 1.7), lines * 3

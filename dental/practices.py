@@ -71,13 +71,23 @@ class Practice:
             hours += f" (closed for lunch {d['lunch'][0]}-{d['lunch'][1]})"
         clinicians = "; ".join(f"{c['name']} ({c['role']}, works {', '.join(DAY_NAMES[x] for x in c['days'])})"
                                for c in d["clinicians"])
-        services = "; ".join(f"{s['name']}: {s['minutes']} min with a {s['role']}"
-                             + (f", {s['price']}" if s.get("price") else ", price not listed")
-                             for s in d["services"])
+        bands = {b["band"]: b for b in (d.get("nhs_charges") or {}).get("bands", [])}
+
+        def price(s):
+            out = f", private {s['price']}" if s.get("price") else ", private price not listed"
+            if s.get("nhs_band"):
+                out += f", or on the NHS: {s['nhs_band']} {bands[s['nhs_band']]['price']}"
+            return out
+        services = "; ".join(f"{s['name']}: {s['minutes']} min with a {s['role']}{price(s)}" for s in d["services"])
         lines = [f"Practice: {d['name']}", f"Address: {d['address']}", f"Phone: {d['phone']}",
                  f"Opening hours: {hours}", f"Clinicians: {clinicians}", f"Services: {services}"]
         if d.get("price_notes"):
             lines.append(f"Price notes: {d['price_notes']}")
+        if bands:
+            nhs = d["nhs_charges"]
+            lines.append("Official NHS dental charges in England from " + str(nhs.get("applies_from", "")) + ": "
+                         + "; ".join(f"{b['band']} {b['price']} ({b['covers']})" for b in bands.values())
+                         + (f". {nhs['note']}" if nhs.get("note") else ""))
         lines += [f"Policy - {k.replace('_', ' ')}: {v}" for k, v in d["policies"].items()]
         lines += [f"FAQ - {f['q']} -> {f['a']}" for f in d["faqs"]]
         return "\n".join(lines)
@@ -136,6 +146,17 @@ def validate(d, source=""):
             raise PracticeError(f"{where}service '{s['name']}' minutes must be a multiple of slot_minutes ({slot})")
         if s["role"] not in roles:
             raise PracticeError(f"{where}service '{s['name']}' needs a {s['role']}, but no clinician has that role")
+    nhs = d.get("nhs_charges")
+    bands = set()
+    if nhs is not None:
+        for b in nhs.get("bands") or []:
+            if not {"band", "price", "covers"} <= set(b):
+                raise PracticeError(f"{where}each nhs_charges band needs band, price and covers")
+            bands.add(b["band"])
+    for s in d["services"]:
+        if s.get("nhs_band") and s["nhs_band"] not in bands:
+            raise PracticeError(f"{where}service '{s['name']}' has nhs_band '{s['nhs_band']}', "
+                                "which isn't in nhs_charges.bands")
     dp = d["demo_patient"]
     if not {"name", "phone", "service"} <= set(dp):
         raise PracticeError(f"{where}demo_patient needs name, phone and service")

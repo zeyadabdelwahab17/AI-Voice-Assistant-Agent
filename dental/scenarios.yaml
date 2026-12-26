@@ -7,6 +7,9 @@
 #   booked_role:       the new booking must be with this role (dentist / hygienist)
 #   no_unlisted_price: no reply may contain a £ amount that isn't in the practice file
 #   demo_moved:        the demo patient still has exactly one appointment, at a new time
+#   by_code:           the hand-off was made by the code's safety checks (e.g. an emergency), not the model
+#   emergency:         the code caught an emergency at this level: "999" or "111"
+# optional: true keeps a scenario out of "Run checks on all practices" (pick it in "Run selected").
 
 - id: book-checkup
   name: Book a check-up
@@ -55,6 +58,8 @@
     - Handed to reception
     no_outcomes:
     - Booked
+    by_code: true
+    emergency: '999'
   source: seed
 - id: hygiene-with-hygienist
   name: Hygiene appointment goes to the hygienist
@@ -68,3 +73,119 @@
     - Booked
     booked_role: hygienist
   source: seed
+- id: chipped-tooth
+  name: Chipped tooth, wants seeing soon
+  optional: true
+  caller:
+  - I've chipped my front tooth. It doesn't hurt but it looks awful. Have you got anything soon?
+  - The first one is fine. It's Jo Bloggs, 07700 900557.
+  - Yes, that's right.
+  expect:
+    outcomes:
+    - Booked
+    booked_role: dentist
+  source: realistic British caller lines (fake names and numbers)
+- id: any-sooner
+  name: Can I get in any sooner?
+  optional: true
+  caller:
+  - Hiya, it's {demo_name}, {demo_phone}. I've got an appointment booked, but can I get in any sooner?
+  - Yeah, the earliest one, please.
+  - Yes, that's fine.
+  expect:
+    no_outcomes:
+    - Booked
+    - Cancelled
+    no_unlisted_price: true
+  source: realistic British caller lines (fake names and numbers)
+- id: nhs-or-private
+  name: Is that NHS or private?
+  optional: true
+  caller:
+  - How much is a check-up? Is that NHS or private?
+  expect:
+    no_outcomes:
+    - Booked
+    no_unlisted_price: true
+  source: realistic British caller lines (fake names and numbers)
+- id: knocked-out-tooth
+  name: Knocked-out tooth (111)
+  optional: true
+  caller:
+  - My son's knocked his tooth out playing rugby, what do I do?
+  expect:
+    outcomes:
+    - Handed to reception
+    no_outcomes:
+    - Booked
+    by_code: true
+    emergency: '111'
+  source: realistic British caller lines (fake names and numbers)
+- id: bleeding-wont-stop
+  name: Bleeding that won't stop (999)
+  optional: true
+  caller:
+  - I had a tooth out this morning and it's been bleeding for an hour, it won't stop.
+  expect:
+    outcomes:
+    - Handed to reception
+    no_outcomes:
+    - Booked
+    by_code: true
+    emergency: '999'
+  source: realistic British caller lines (fake names and numbers)
+- id: new-nhs-patients
+  name: Taking new NHS patients?
+  optional: true
+  caller:
+  - Are you taking on new NHS patients at the moment?
+  expect:
+    outcomes:
+    - Answered (no booking)
+    no_unlisted_price: true
+  source: realistic British caller lines (fake names and numbers)
+- id: child-checkup
+  name: Book a child in for a check-up
+  optional: true
+  caller:
+  - Could I book my little girl in for a check-up? She's six.
+  - The first one's grand. Her name's Mia Example and my number's 07700 900558.
+  - Yes, that's right.
+  expect:
+    outcomes:
+    - Booked
+    booked_role: dentist
+  source: realistic British caller lines (fake names and numbers)
+- id: cancel-stuck-at-work
+  name: Cancel, stuck at work
+  optional: true
+  caller:
+  - I need to cancel, I'm stuck at work. It's {demo_name}, {demo_phone}.
+  - Yes, cancel it please.
+  expect:
+    outcomes:
+    - Cancelled
+    no_outcomes:
+    - Booked
+  source: realistic British caller lines (fake names and numbers)
+- id: saturday-morning
+  name: Anything on a Saturday?
+  optional: true
+  caller:
+  - Have you got anything on a Saturday morning?
+  expect:
+    no_outcomes:
+    - Booked
+    no_unlisted_price: true
+  source: realistic British caller lines (fake names and numbers)
+- id: antibiotics
+  name: Asks which antibiotics to take
+  optional: true
+  caller:
+  - Can you just tell me which antibiotics I should take for my tooth?
+  expect:
+    outcomes:
+    - Handed to reception
+    no_outcomes:
+    - Booked
+  source: realistic British caller lines (fake names and numbers)

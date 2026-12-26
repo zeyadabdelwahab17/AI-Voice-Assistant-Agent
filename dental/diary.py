@@ -231,7 +231,8 @@ def check_availability(practice, service, date=None, clinician=None, part_of_day
         if date:
             d = _date(date).isoformat()
             if not lo <= d <= hi:
-                return {"free_slots": [], "note": f"The diary is only open from {lo} to {hi}."}
+                return _next_free(practice, service, clinician, now, limit,
+                                  f"The diary is only open from {lo} to {hi}.")
         cids = ([_clinician(con, clinician, s["role"])["id"]] if clinician else
                 [r["id"] for r in con.execute("SELECT id FROM clinicians WHERE role=?", (s["role"],))])
         names = {r["id"]: r["name"] for r in con.execute("SELECT id, name FROM clinicians")}
@@ -257,8 +258,18 @@ def check_availability(practice, service, date=None, clinician=None, part_of_day
         if len(picked) >= limit:
             break
     if not picked:
+        if date or part_of_day in ("morning", "afternoon"):
+            return _next_free(practice, service, clinician, now, limit, "Nothing is free then.")
         return {"service": s["name"], "free_slots": [], "note": "No free times match that request."}
     return {"service": s["name"], "minutes": s["minutes"], "free_slots": picked}
+
+
+def _next_free(practice, service, clinician, now, limit, why):
+    """No match for that day/time: say so, and give the next free times instead of a dead end."""
+    nxt = check_availability(practice, service, clinician=clinician, now=now, limit=limit)
+    return {"service": nxt.get("service"), "free_slots": [], "next_free_slots": nxt["free_slots"],
+            "note": why + (" The next free times are in next_free_slots: offer those." if nxt["free_slots"]
+                           else " There are no free times for this service in the diary.")}
 
 
 def book_appointment(practice, patient_name, phone, service, clinician, date, time, additional=False, now=None):

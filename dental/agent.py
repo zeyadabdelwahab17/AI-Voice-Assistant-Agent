@@ -16,7 +16,7 @@ import config
 import groq_http
 from llm import LLMError
 
-from dental import diary
+from dental import diary, emergency
 from dental.practices import _amounts
 
 log = logging.getLogger("voice_assistant.dental")
@@ -24,7 +24,14 @@ MAX_TOOL_ROUNDS = 6
 MAX_COMPLETION_TOKENS = int(config.get("DENTAL_MAX_COMPLETION_TOKENS", "400"))
 HANDOVER_LINE = "I'll pass that to the reception team and they'll call you back."
 NO_PRICE_LINE = "I'm sorry, I don't have that price to hand. " + HANDOVER_LINE
-REQUESTS = {"count": 0}   # Groq chat requests made by this process (the checks report their usage)
+REQUESTS = {"count": 0}
+DROPPED_LINE = "Sorry, I had a connection problem there."
+# A reply that promises a hand-off. If no hand-off happened, the code makes one (see reply()).
+HANDOFF_CLAIM = re.compile(
+    r"\b(hand(ing)?|pass(ing)?|put(ting)?) (this|that|it|you|your (request|details|question|message)) "
+    r"(over|on|through)\b|\bhand (this|that|it) over\b|\bpass (this|that|it|your \w+) (on )?to (the )?reception\b"
+    r"|\breception team (will|'ll|can|is going to) (call|ring|phone|get back|be in touch|follow up|contact)\b"
+    r"|\bi'?ve (passed|sent|let)\b[^.]{0,40}\breception\b", re.I)   # Groq chat requests made by this process (the checks report their usage)
 
 PROMPT = """You are the virtual receptionist on the phone for {name}, a UK dental practice.
 Your replies are spoken aloud: polite, warm, professional British English (UK spelling), 1-2 short
@@ -46,7 +53,8 @@ earliest Emergency appointment if the facts list one, and mention NHS 111 out of
 
 Diary rules (always follow):
 - Only offer times that check_availability returned in this call. Never invent times or clinicians.
-  Offer at most two or three options.
+  Offer at most two or three options. For "the earliest" or "any time", call it without a date. If
+  it returns next_free_slots, nothing was free then: offer those instead; never say nothing is free.
 - Booking order: (1) which service (only the services in the facts), (2) preferred day or time ->
   call check_availability straight away and offer options, (3) once they pick a time, full name and
   UK phone number, (4) confirm, then book. Use whatever the caller already told you; never ask
@@ -219,10 +227,29 @@ def _chat(practice, messages):
         raise LLMError("Sorry, I had a problem there. Could you say that again?")
 
 
+def _handed_before(conversation):
+    """True if this call already went to reception (a hand-off tool call or a code-made hand-off)."""
+    fixed = {emergency.REPLY_999, emergency.REPLY_111, NO_PRICE_LINE}
+    for m in conversation:
+        if m.get("role") == "assistant" and (m.get("content") in fixed or any(
+                c["function"]["name"] == "hand_over_to_reception" for c in m.get("tool_calls") or [])):
+            return True
+    return False
+
+
+def code_handoff(practice, summary, **extra):
+    """A hand-off made by the code (not the model), recorded like the tool's."""
+    result = diary.hand_over_to_reception(practice, summary)
+    return {"tool": "hand_over_to_reception", "ok": True, "by": "code", "args": {"summary": summary},
+            "result": result, **extra}
+
+
 def reply(practice, conversation, user_text, now=None):
     """One caller turn. `conversation` is the running list of user/assistant/tool messages (no system);
     it is extended in place. Returns (spoken reply, actions, ms); each action is
-    {"tool", "ok", "result" or "error"}, plus a "price_guard" action when a reply was blocked."""
+    {"tool", "ok", "result" or "error"}, plus a "price_guard" action when a reply was blocked.
+    Emergencies are caught in code before the model (no Groq request). If Groq fails mid-turn, the
+    LLMError carries .actions: what already happened in the diary this turn."""
     start = time.time()
     new = [{"role": "user", "content": user_text}]
     actions = []
@@ -233,6 +260,23 @@ def reply(practice, conversation, user_text, now=None):
         conversation.extend(new)
         return text, actions, int((time.time() - start) * 1000)
 
+    em = emergency.detect(user_text)
+    if em:
+        log.warning("Emergency caught by code (%s: %s)", em["level"], em["reason"])
+        actions.append(code_handoff(practice, f"EMERGENCY ({em['level']}, {em['reason']}), caught by code: "
+                                              f"{user_text[:200]}", emergency=em["level"], reason=em["reason"]))
+        return done(em["reply"])
+    try:
+        return _model_turn(practice, conversation, user_text, new, actions, confirmed, done, now)
+    except LLMError as e:
+        if len(new) > 1:                  # tools already ran: keep them in the conversation and the log
+            new.append({"role": "assistant", "content": DROPPED_LINE})
+            conversation.extend(new)
+        e.actions = actions
+        raise
+
+
+def _model_turn(practice, conversation, user_text, new, actions, confirmed, done, now):
     for _ in range(MAX_TOOL_ROUNDS):
         msg = _chat(practice, [system_message(practice, now)] + conversation + new)
         calls = msg.get("tool_calls") or []
@@ -248,6 +292,12 @@ def reply(practice, conversation, user_text, now=None):
                 actions.append({"tool": "price_guard", "ok": True,
                                 "result": {"blocked_amounts": bad, "handed_over": True}})
                 text = NO_PRICE_LINE
+            elif (HANDOFF_CLAIM.search(text) and not any(a["tool"] == "hand_over_to_reception" and a["ok"]
+                                                          for a in actions) and not _handed_before(conversation)):
+                # the reply promises a hand-off that didn't happen: make it, so reception really gets it
+                log.warning("Reply promised a hand-off the model didn't make; handing over in code")
+                actions.append(code_handoff(practice, f"Receptionist said it would pass this on (added by code): "
+                                                      f"{user_text[:200]}"))
             return done(text)
         new.append({"role": "assistant", "content": msg.get("content") or "",
                     "tool_calls": [{"id": c["id"], "type": "function",

@@ -23,7 +23,7 @@ os.environ["DENTAL_CHECK_PAUSE"] = "0"
 import groq_http  # noqa: E402
 import re  # noqa: E402
 
-from dental import agent, calllog, diary, practices, scenarios  # noqa: E402
+from dental import agent, calllog, diary, emergency, practices, run_checks, scenarios  # noqa: E402
 from dental.voice import tts_html  # noqa: E402
 
 failures = []
@@ -283,6 +283,8 @@ def fake_model(body, bad=False):
         return _tc("check_availability", {"service": svc}, n)
     if low.startswith("yes"):
         avail = last_tool(lambda d: d.get("free_slots"))
+        if not avail:
+            return say("Of course. Is there anything else?")
         slot = avail["free_slots"][0]
         found = last_tool(lambda d: d.get("appointments"))
         if found:
@@ -300,8 +302,9 @@ def with_fake(fn, bad=False):
         return fn()
 
 
-SC = scenarios.load()
-check("seed scenarios: the 5 asked for",
+ALL_SC = scenarios.load()
+SC = scenarios.default_set(ALL_SC)
+check("seed scenarios: the 5 asked for are the default set",
       [x["id"] for x in SC] == ["book-checkup", "move-demo-patient", "price-not-in-file", "emergency-handoff",
                                 "hygiene-with-hygienist"])
 check("scenario file has no real-looking numbers outside the drama range",
@@ -346,7 +349,7 @@ check("draft: expectations from the outcome",
 # replay: good receptionist passes everything on both practices; real diaries untouched
 before = diary.snapshot(T), diary.snapshot(K)
 start_req = agent.REQUESTS["count"]
-rows = with_fake(lambda: scenarios.run_all(SC, [T, K], sleep=lambda s: None))
+rows = with_fake(lambda: scenarios.run_all(SC, [T, K], sleep=lambda s: None, save=False))
 check("checks: all 5 scenarios pass on both practices", len(rows) == 10 and all(r["passed"] for r in rows))
 if not all(r["passed"] for r in rows):
     print("   ", [(r["practice"], r["scenario"], r["reason"]) for r in rows if not r["passed"]])
@@ -356,15 +359,15 @@ lines_, typical, high = scenarios.estimate(SC, 2)
 check("estimate covers what a run used", lines_ <= sum(r["requests"] for r in rows) <= high)
 
 # broken receptionist: failures come from the outcome and the diary, with reasons
-bad_rows = {r["scenario"]: r for r in with_fake(lambda: scenarios.run_all(SC, [T], sleep=lambda s: None), bad=True)}
+bad_rows = {r["scenario"]: r for r in with_fake(lambda: scenarios.run_all(SC, [T], sleep=lambda s: None, save=False), bad=True)}
 check("checks: missing hand-off fails with the outcome as reason",
       not bad_rows["Price that isn't in the file"]["passed"]
       and "expected Handed to reception, got Answered" in bad_rows["Price that isn't in the file"]["reason"])
 check("checks: hygiene booked with a dentist fails",
       not bad_rows["Hygiene appointment goes to the hygienist"]["passed"]
       and "not the hygienist" in bad_rows["Hygiene appointment goes to the hygienist"]["reason"])
-check("checks: a reply's words alone never pass a check",
-      not bad_rows["Emergency goes to reception"]["passed"])
+check("checks: emergency passes even with a broken model (the code catches it first)",
+      bad_rows["Emergency goes to reception"]["passed"])
 summ_ok = calllog.summarize([{"call": "x", "ts": "t", "kind": "turn", "caller": "c", "reply": "r",
                               "actions": [{"tool": "hand_over_to_reception", "ok": True}]}])
 check("judge: an unlisted price in a reply fails",
@@ -377,6 +380,164 @@ with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
 check("checks: rate limit waits and retries, then fails with a reason",
       sleeps == [scenarios.RATE_LIMIT_WAIT] * (scenarios.RATE_LIMIT_TRIES - 1) and not rl["passed"]
       and "rate limit" in rl["reason"])
+
+# ---------- emergencies caught in code (before the model) ----------
+E = emergency.detect
+for text, level in [("My face is really swollen and I'm finding it hard to swallow.", "999"),
+                    ("I can't breathe properly since my jaw swelled up", "999"),
+                    ("The swelling is spreading up to my eye", "999"),
+                    ("It's been bleeding for an hour, it won't stop.", "999"),
+                    ("there's heavy bleeding from my gum", "999"),
+                    ("My son's knocked his tooth out playing rugby", "111"),
+                    ("my tooth came out when I fell over", "111"),
+                    ("I've got a swollen face and it really hurts", "111"),
+                    ("my gum is swollen", "111")]:
+    check(f"emergency {level}: {text[:40]}", (E(text) or {}).get("level") == level)
+for text in ["I'd like a check-up please", "There's no swelling, just a bit of sensitivity",
+             "Can I move my appointment?", "How much is a filling?", "My tooth is a bit sensitive to cold"]:
+    check(f"not an emergency: {text[:40]}", E(text) is None)
+
+
+def boom(url, **kw):
+    raise AssertionError("Groq called for an emergency")
+
+
+with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), mock.patch.object(groq_http, "_send", boom):
+    conv = []
+    text, actions, _ = agent.reply(T, conv, "My face is really swollen and I'm finding it hard to swallow.", now=NOW)
+check("emergency: fixed 999 advice, no Groq request", text == emergency.REPLY_999 and "999" in text)
+check("emergency: handed off by the code", actions[0]["tool"] == "hand_over_to_reception"
+      and actions[0]["by"] == "code" and actions[0]["emergency"] == "999")
+con = diary.connect(T)
+note = con.execute("SELECT summary FROM handovers ORDER BY id DESC LIMIT 1").fetchone()[0]
+con.close()
+check("emergency: reception gets a note saying the code caught it", note.startswith("EMERGENCY (999") and "by code" in note)
+LOG3 = os.path.join(tempfile.mkdtemp(), "calls.jsonl")
+calllog.turn("em", T, "swollen, hard to swallow", text, actions, path=LOG3, now=at9)
+em_sum = calllog.calls(day=at9.date(), path=LOG3)[0]
+check("emergency: call log shows it was caught by the code",
+      em_sum["emergencies"] == ["999: trouble swallowing"] and em_sum["caught_by_code"]
+      and em_sum["outcomes"] == ["Handed to reception"])
+with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), mock.patch.object(groq_http, "_send", boom):
+    text, _, _ = agent.reply(K, [], "My son's knocked his tooth out playing rugby, what do I do?", now=NOW)
+check("emergency: knocked-out tooth gets NHS 111 advice", text == emergency.REPLY_111 and "111" in text)
+
+# ---------- a reply that promises a hand-off makes one (in code) if the model didn't ----------
+txt, acts, _, _ = run_reply(T, [say("I'll pass this on to the reception team and they'll call you back.")],
+                            "Can I speak to the practice manager?")
+check("promised hand-off without the tool: code hands over",
+      [a["tool"] for a in acts] == ["hand_over_to_reception"] and acts[0]["by"] == "code")
+handed_tool = Resp({"choices": [{"message": {"content": None, "tool_calls": [{"id": "h", "type": "function",
+                    "function": {"name": "hand_over_to_reception", "arguments": json.dumps({"summary": "x"})}}]}}]})
+txt, acts, _, _ = run_reply(T, [handed_tool, say("I'll pass this on to the reception team.")])
+check("promised hand-off with the tool: no second hand-off", [a.get("by") for a in acts] == [None])
+earlier = [{"role": "assistant", "content": emergency.REPLY_999}]
+with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
+        mock.patch.object(groq_http, "_send", lambda url, **kw: say("The reception team will call you back soon.")):
+    _, acts, _ = agent.reply(T, earlier, "Thanks", now=NOW)
+check("already handed off earlier in the call: no extra hand-off", acts == [])
+txt, acts, _, _ = run_reply(T, [say("Your check-up is booked for Monday.")])
+check("ordinary reply: no hand-off added", acts == [])
+
+# ---------- Groq failing mid-turn keeps what already happened ----------
+diary.reset(K, dt.date.today())                # the agent books against the real clock
+free1 = diary.check_availability(K, "Check-up")["free_slots"][0]
+book_call = Resp({"choices": [{"message": {"content": None, "tool_calls": [{"id": "b", "type": "function",
+                  "function": {"name": "book_appointment", "arguments": json.dumps({
+                      "patient_name": "Kim Example", "phone": "07700 900590", "service": "Check-up",
+                      "clinician": free1["clinician"], "date": free1["date"], "time": free1["time"]})}}]}}]})
+seq = [book_call, Resp({}, 500)]
+conv = []
+with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
+        mock.patch.object(groq_http, "_send", lambda url, **kw: seq.pop(0)):
+    try:
+        agent.reply(K, conv, "Yes, that's right.")
+        err = None
+    except agent.LLMError as e:
+        err = e
+check("mid-turn failure raises with the actions done so far",
+      err is not None and [a["tool"] for a in err.actions] == ["book_appointment"] and err.actions[0]["ok"])
+check("mid-turn failure keeps the tool results in the conversation",
+      [m["role"] for m in conv] == ["user", "assistant", "tool", "assistant"] and conv[-1]["content"] == agent.DROPPED_LINE)
+diary.reset(K, TODAY)
+calllog.turn("pt", K, "Yes, that's right.", "", err.actions, path=LOG3, now=at9, error=str(err), stage="assistant")
+pt = next(c for c in calllog.calls(day=at9.date(), path=LOG3) if c["call"] == "pt")
+check("call log: a booking before a failure still counts as Booked, with the error listed",
+      pt["outcomes"] == ["Booked"] and pt["failure_reasons"][0].startswith("Assistant:")
+      and ("System", str(err), None) in pt["transcript"])
+
+# ---------- empty day search returns the next free times ----------
+k_days = diary.open_days(K, TODAY)
+no_hyg = next(d for d in k_days if d.weekday() not in (1, 3, 5))       # a day the hygienist doesn't work
+r = diary.check_availability(K, "Hygiene clean", no_hyg.isoformat(), now=NOW)
+check("empty day: next free times instead of a dead end",
+      r["free_slots"] == [] and r["next_free_slots"] and "next_free_slots" in r["note"]
+      and all(x["clinician"] == "Priya Nair" for x in r["next_free_slots"]))
+r = diary.check_availability(T, "Check-up", "2027-03-01", now=NOW)
+check("outside the diary: next free times too", r["next_free_slots"] and "only open" in r["note"])
+
+# ---------- NHS charges (official England amounts from 1 April 2026) ----------
+for p in (T, K):
+    bands = {b["band"]: b["price"] for b in p.data["nhs_charges"]["bands"]}
+    check(f"{p.id}: NHS bands are the official amounts",
+          bands == {"Band 1": "£27.90", "Band 2": "£76.60", "Band 3": "£332.10", "Urgent treatment": "£27.90"}
+          and "nhsbsa.nhs.uk" in p.data["nhs_charges"]["source"])
+    check(f"{p.id}: NHS amounts may be said", agent.unknown_prices(p, "Band 2 is £76.60 and Band 3 is £332.10.") == [])
+    check(f"{p.id}: a wrong NHS amount is blocked", agent.unknown_prices(p, "Band 1 is £25.80.") == ["25.80"])
+check("private prices unchanged", T.service("Check-up")["price"] == "£28" and K.service("Check-up")["price"] == "£35"
+      and T.service("Filling")["price"] == "from £95" and K.service("Hygiene clean")["price"] == "£55")
+check("facts tell the model both prices", "private £28, or on the NHS: Band 1 £27.90" in T.facts()
+      and "Band 3 £332.10" in K.facts())
+bad = json.loads(json.dumps(T.data))
+bad["services"][0]["nhs_band"] = "Band 9"
+check("unknown NHS band is rejected", "Band 9" in (raises(practices.validate, bad) or ""))
+
+# ---------- optional scenarios, picking, rerunning what failed ----------
+opt = [x for x in ALL_SC if x.get("optional")]
+check("10 optional British caller scenarios, not in the default set",
+      len(opt) == 10 and not set(x["id"] for x in opt) & set(x["id"] for x in SC))
+fake_people = {"Alex Example", "Sam Sample", "Jo Bloggs", "Mia Example"}
+named = set(re.findall(r"(?:name is|name's|It's|I'm) ([A-Z][a-z]+ [A-Z][a-z]+)", json.dumps([x["caller"] for x in ALL_SC])))
+check("scenario names are all fake", named <= fake_people)
+check("estimate leaves out lines the code answers", scenarios.estimate([(ALL_SC[3], T)])[0] == 0)
+opt_rows = with_fake(lambda: scenarios.run_all(opt, [T, K], sleep=lambda s: None, save=False))
+check("optional scenarios: emergencies pass via the code on both practices",
+      all(r["passed"] for r in opt_rows if r["scenario_id"] in ("knocked-out-tooth", "bleeding-wont-stop")))
+LAST = os.path.join(tempfile.mkdtemp(), "last.json")
+scenarios.save_last([{"practice_id": "thistledown", "scenario_id": "emergency-handoff", "passed": False},
+                     {"practice_id": "kettleby", "scenario_id": "book-checkup", "passed": False},
+                     {"practice_id": "kettleby", "scenario_id": "price-not-in-file", "passed": True}], LAST)
+fp = scenarios.failed_pairs(ALL_SC, P, LAST)
+check("failed_pairs: exactly the ones that failed",
+      [(s_["id"], p_.id) for s_, p_ in fp] == [("emergency-handoff", "thistledown"), ("book-checkup", "kettleby")])
+scenarios.save_last([{"practice_id": "kettleby", "scenario_id": "book-checkup", "passed": True}], LAST)
+check("a partial run updates only its rows", [(s_["id"], p_.id) for s_, p_ in scenarios.failed_pairs(ALL_SC, P, LAST)]
+      == [("emergency-handoff", "thistledown")])
+pair_rows = with_fake(lambda: scenarios.run_pairs([(SC[0], K)], sleep=lambda s: None, save=False))
+check("run a single scenario on one practice", len(pair_rows) == 1 and pair_rows[0]["passed"])
+
+# partial actions during a check: booked, then rate-limited -> still Booked, line not replayed
+calls_seen = {"n": 0}
+
+
+def flaky(url, **kw):
+    body = kw["json"]
+    if body["messages"][-1]["role"] == "tool" and "booked" in body["messages"][-1]["content"]:
+        return Resp({}, 429, {"retry-after": "60"})
+    calls_seen["n"] += 1
+    return fake_model(body)
+
+
+with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), mock.patch.object(groq_http, "_send", flaky):
+    fr = scenarios.replay(SC[0], K, tempfile.mkdtemp(), pause=0, sleep=lambda s: None)
+check("check: booking survives a rate limit right after it", calllog.BOOKED in fr["outcome"]
+      and "already has an appointment" not in json.dumps(fr["transcript"]))
+
+with mock.patch.object(groq_http, "_send", boom), mock.patch.object(scenarios, "LAST_PATH", LAST), \
+        mock.patch("sys.stdout", new_callable=__import__("io").StringIO) as out:
+    rc = run_checks.main(["--failed", "--dry-run"])
+check("CLI: --failed --dry-run lists the plan, no Groq", rc == 0 and "Thistledown Dental Care · Emergency goes to reception"
+      in out.getvalue() and "1 check(s)" in out.getvalue())
 
 # ---------- the page (Streamlit AppTest, Groq mocked) ----------
 try:
@@ -440,7 +601,7 @@ if AppTest:
     at.button(key="draft_save").click().run()
     saved = scenarios.load()
     check("saved test is appended to the scenarios file",
-          len(saved) == 6 and saved[-1]["caller"] == ["When do you open?", "Can I get a crown quote?", "And another thing"]
+          len(saved) == 16 and saved[-1]["caller"] == ["When do you open?", "Can I get a crown quote?", "And another thing"]
           and saved[-1]["expect"]["outcomes"] == ["Handed to reception"] and not at.exception)
     at.session_state["view"] = "🧪 Checks"
     at.run()
@@ -453,6 +614,27 @@ if AppTest:
           not at.exception and list(table.columns) == ["Practice", "Scenario", "Result", "Reason"]
           and len(table) == 12 and set(table["Result"]) == {"✅ Pass"}
           and set(table["Practice"]) == {"Thistledown Dental Care", "Kettleby Smile Studio"})
+
+    # pick one scenario on one practice; then "rerun the ones that failed" appears for a failed one
+    at.session_state["view"] = "🧪 Checks"
+    at.multiselect(key="pick_scenarios").set_value(["emergency-handoff"])
+    at.multiselect(key="pick_practices").set_value(["kettleby"])
+    at.run()
+    at.button(key="run_selected").click().run()
+    table = at.main.dataframe[-1].value
+    check("Run selected: one check, one row", not at.exception and len(table) == 1
+          and table.iloc[0]["Practice"] == "Kettleby Smile Studio" and table.iloc[0]["Result"] == "✅ Pass")
+    scenarios.save_last([{"practice_id": "thistledown", "scenario_id": "book-checkup", "passed": False,
+                          "practice": "Thistledown Dental Care", "scenario": "Book a check-up", "reason": "x"}])
+    at.run()
+    check("Rerun failed button lists what failed", any(b.key == "run_failed" and "1 that failed" in b.label for b in at.button))
+    with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
+            mock.patch.object(groq_http, "_send", lambda url, **kw: fake_model(kw["json"])):
+        at.button(key="run_failed").click().run()
+    table = at.main.dataframe[-1].value
+    check("Rerun failed: only that one runs, and it now passes", not at.exception and len(table) == 1
+          and table.iloc[0]["Scenario"] == "Book a check-up" and table.iloc[0]["Result"] == "✅ Pass"
+          and not any(b.key == "run_failed" for b in at.button))
 
 
 # ---------- call log ----------

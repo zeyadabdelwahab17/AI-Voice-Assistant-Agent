@@ -21,15 +21,26 @@ clinicians:
   - {name: Dr James Whitfield, role: dentist, days: [mon, tue, thu, fri]}
   - {name: Emma Clarke, role: hygienist, days: [mon, wed, fri]}
 
-services:                        # the price list is the "price" field; leave it out if not quoted
-  - {name: Check-up, minutes: 30, role: dentist, price: "£28"}
+services:                        # "price" = private price (leave out if not quoted); "nhs_band" = also on the NHS
+  - {name: Check-up, minutes: 30, role: dentist, price: "£28", nhs_band: Band 1}
   - {name: Scale and polish, minutes: 30, role: hygienist, price: "£60"}
-  - {name: Filling, minutes: 60, role: dentist, price: "from £95"}
-  - {name: Emergency appointment, minutes: 30, role: dentist, price: "£40"}
-price_notes: Demo prices for a fictional practice. Treatment plans are priced by the dentist after an exam.
+  - {name: Filling, minutes: 60, role: dentist, price: "from £95", nhs_band: Band 2}
+  - {name: Emergency appointment, minutes: 30, role: dentist, price: "£40", nhs_band: Urgent treatment}
+price_notes: We see NHS and private patients. Private prices are demo prices for a fictional practice; treatment plans are priced by the dentist after an exam. A scale and polish is private unless the dentist says it's clinically needed as part of an NHS check-up.
+
+nhs_charges:                     # official NHS dental charges in England (same for every practice)
+  source: "NHS Business Services Authority, 'What are the NHS dental charges?', from 1 April 2026: https://faq.nhsbsa.nhs.uk/knowledgebase/article/KA-02003/en-us (also https://www.nhs.uk/nhs-services/dentists/how-much-nhs-dental-treatment-costs/)"
+  applies_from: "2026-04-01"
+  bands:
+    - {band: Band 1, price: "£27.90", covers: "examination, diagnosis and advice, X-rays if needed, a scale and polish if clinically needed, fluoride varnish"}
+    - {band: Band 2, price: "£76.60", covers: "everything in Band 1 plus fillings, root canal treatment and extractions"}
+    - {band: Band 3, price: "£332.10", covers: "everything in Bands 1 and 2 plus crowns, dentures and bridges"}
+    - {band: Urgent treatment, price: "£27.90", covers: "urgent assessment and treatment, for example a temporary filling or draining an abscess"}
+  note: Some people get free NHS dental treatment or help with the cost; the reception team can check.
 
 policies:
   cancellation: Please give at least 24 hours' notice to cancel or move. Missed appointments without notice may be charged £20.
+  nhs: We take new NHS and private patients. NHS treatment is charged in the official NHS bands.
   new_patients: We are accepting new patients. Your first visit is a check-up, and please arrive 10 minutes early to fill in a medical history form.
   payment: Payment is due on the day, by card or contactless. We don't take cheques.
 
