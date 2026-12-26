@@ -16,7 +16,7 @@ for _name in ("GROQ_API_KEY", "GROQ_LLM_MODEL"):
 os.environ["DENTAL_DATA_DIR"] = tempfile.mkdtemp()   # diaries go to a temp folder, not dental/data
 
 import groq_http  # noqa: E402
-from dental import agent, diary, practices  # noqa: E402
+from dental import agent, calllog, diary, practices  # noqa: E402
 from dental.voice import tts_html  # noqa: E402
 
 failures = []
@@ -257,6 +257,103 @@ if AppTest:
         at.chat_input[0].set_value("When do you open?").run()
     msgs = [m.markdown[0].value for m in at.chat_message]
     check("typed turn shows caller and receptionist", len(msgs) == 3 and "8am" in msgs[-1] and not at.exception)
+
+    # page writes the log: a hand-off call and a failed call, then the review view
+    handoff = Resp({"choices": [{"message": {"content": None, "tool_calls": [{
+        "id": "h1", "type": "function", "function": {"name": "hand_over_to_reception",
+                                                     "arguments": json.dumps({"summary": "Wants a crown quote"})}}]}}]})
+    queue = [handoff, say("I'll pass that to the reception team.")]
+    with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
+            mock.patch.object(groq_http, "_send", lambda url, **kw: queue.pop(0)):
+        at.chat_input[0].set_value("Can I get a crown quote?").run()
+    with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
+            mock.patch.object(groq_http, "_send", lambda url, **kw: Resp({}, 500)):
+        at.chat_input[0].set_value("And another thing").run()
+    today = calllog.calls()
+    check("page logs the call with its outcome and reasons",
+          len(today) == 1 and today[0]["outcomes"] == ["Handed to reception"]
+          and today[0]["handoff_reasons"] == ["Wants a crown quote"]
+          and today[0]["failure_reasons"] and today[0]["failure_reasons"][0].startswith("Assistant:")
+          and today[0]["turns"] == 2)
+    at.sidebar.button[0].click().run()                       # reset = a new call
+    with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
+            mock.patch.object(groq_http, "_send", lambda url, **kw: say("We're open until 6pm.")):
+        at.chat_input[0].set_value("When do you close?").run()
+    check("reset starts a new call in the log", len(calllog.calls()) == 2)
+    at.session_state["view"] = "📋 Today's calls"
+    at.run()
+    labels = [e.label for e in at.expander]
+    check("Today's calls view lists each call with its outcome",
+          not at.exception and len(labels) == 2 and any("Handed to reception" in x for x in labels)
+          and any("Answered" in x for x in labels) and not at.chat_input)
+
+
+# ---------- call log ----------
+LOG = os.path.join(tempfile.mkdtemp(), "calls.jsonl")
+at9 = dt.datetime(2026, 12, 17, 9, 0)
+
+
+def ok(tool, **kw):
+    return {"tool": tool, "ok": True, **kw}
+
+
+def call(cid, practice, turns=(), errors=(), when=at9):
+    calllog.start(cid, practice, "Hello, you're through.", path=LOG, now=when)
+    for caller, reply_, acts in turns:
+        calllog.turn(cid, practice, caller, reply_, acts, via="voice", path=LOG, now=when)
+    for msg, stage in errors:
+        calllog.error(cid, practice, msg, stage, caller="mumble", via="voice", path=LOG, now=when)
+
+
+call("c-book", T, [("Book a check-up", "Booked.", [ok("book_appointment", result={"when": "Friday 18 December at 9:00am"})])])
+call("c-move", T, [("Move it", "Moved.", [ok("move_appointment", result={"to": "Tuesday 22 December at 2:00pm"})])])
+call("c-cancel", K, [("Cancel it", "Cancelled.", [ok("cancel_appointment", result={"was": "x"})])])
+call("c-hand", K, [("Do you do implants?", "I'll pass that on.",
+                    [ok("hand_over_to_reception", args={"summary": "Asked about implants (not in the file)"})])])
+call("c-price", T, [("How much is a crown?", agent.NO_PRICE_LINE,
+                     [ok("price_guard", result={"blocked_amounts": ["450"], "handed_over": True})])])
+call("c-fail", T, errors=[("Speech recognition failed. Please record again.", "speech")])
+call("c-mixed", T, [("Book please", "Done.", [ok("book_appointment", result={"when": "w"}),
+                                               {"tool": "check_availability", "ok": False, "error": "No free times"}]),
+                    ("Yes", "…", [{"tool": "book_appointment", "ok": False, "error": agent.NEEDS_YES["error"]}])],
+     errors=[("The free demo is busy (rate limit).", "assistant")])
+call("c-faq", K, [("Is there parking?", "Harbour Row car park.", [])])
+calllog.start("c-pageload", T, "Hello", path=LOG, now=at9)                        # opened the page, never spoke
+call("c-old", T, [("Old call", "x", [ok("book_appointment", result={})])], when=at9 - dt.timedelta(days=1))
+with open(LOG, "a", encoding="utf-8") as f:
+    f.write('{"broken json\n')
+
+day = at9.date()
+cs = {c["call"]: c for c in calllog.calls(day=day, path=LOG)}
+check("log: damaged line skipped, page-load-only and other-day calls left out",
+      set(cs) == {"c-book", "c-move", "c-cancel", "c-hand", "c-price", "c-fail", "c-mixed", "c-faq"})
+check("log: booked / moved / cancelled outcomes",
+      cs["c-book"]["outcomes"] == ["Booked"] and cs["c-move"]["outcomes"] == ["Moved"]
+      and cs["c-cancel"]["outcomes"] == ["Cancelled"])
+check("log: hand-off keeps the receptionist's reason",
+      cs["c-hand"]["outcomes"] == ["Handed to reception"]
+      and cs["c-hand"]["handoff_reasons"] == ["Asked about implants (not in the file)"])
+check("log: blocked price is a hand-off with the amount",
+      cs["c-price"]["outcomes"] == ["Handed to reception"] and "£450" in cs["c-price"]["handoff_reasons"][0])
+check("log: failed call says where and why",
+      cs["c-fail"]["outcomes"] == ["Failed"] and cs["c-fail"]["failure_reasons"][0].startswith("Speech recognition:"))
+check("log: a booking with a later error is still Booked, error listed",
+      cs["c-mixed"]["outcomes"] == ["Booked"] and cs["c-mixed"]["failure_reasons"]
+      and cs["c-mixed"]["issues"] == ["check_availability: No free times"])
+check("log: waiting-for-yes guard isn't reported as a problem", not any("Not done yet" in i for i in cs["c-mixed"]["issues"]))
+check("log: info-only call is 'Answered'", cs["c-faq"]["outcomes"] == ["Answered (no booking)"])
+check("log: transcript in order with greeting, voice tagged",
+      [w for w, _, _ in cs["c-hand"]["transcript"]] == ["Receptionist", "Caller", "Receptionist"]
+      and cs["c-hand"]["transcript"][1][2] == "voice")
+check("log: practice filter", {c["call"] for c in calllog.calls(day=day, practice_id="kettleby", path=LOG)}
+      == {"c-cancel", "c-hand", "c-faq"})
+tot = calllog.totals(list(cs.values()))
+check("log: totals", tot["Calls"] == 8 and tot["Booked"] == 2 and tot["Handed to reception"] == 2 and tot["Failed"] == 1)
+calllog.turn("c-long", T, "x" * 5000, "y", [], path=LOG, now=at9)
+long_call = next(c for c in calllog.calls(day=day, path=LOG) if c["call"] == "c-long")
+check("log: long text is clipped", len(long_call["transcript"][0][1]) == calllog.MAX_TEXT)
+raw = open(LOG, encoding="utf-8").read()
+check("log: no key or headers in the file", "FAKE" not in raw and "Bearer" not in raw and "Authorization" not in raw)
 
 print(f"\n{len(failures)} failed: {failures}" if failures else "\nAll dental tests passed")
 sys.exit(1 if failures else 0)

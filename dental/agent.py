@@ -150,6 +150,15 @@ _SPELLED_AMOUNT = re.compile(
     r"sixty|seventy|eighty|ninety|hundred|thousand)\b[\w\s-]{0,30}?\b(pounds?|quid)\b", re.I)
 
 
+def _args(arguments):
+    """Tool-call arguments as a dict for the call log ({} when they aren't valid JSON)."""
+    try:
+        args = json.loads(arguments or "{}")
+    except ValueError:
+        return {}
+    return args if isinstance(args, dict) else {}
+
+
 def unknown_prices(practice, text):
     """£ amounts in `text` that appear nowhere in the practice file (so they must not be said).
     Amounts in words ('thirty pounds') can't be checked, so they always count as unknown."""
@@ -246,9 +255,10 @@ def reply(practice, conversation, user_text, now=None):
         for c in calls:
             name = c["function"]["name"]
             result, content = run_tool(practice, name, c["function"].get("arguments"), confirmed=confirmed)
-            actions.append({"tool": name, "ok": "error" not in result, **(
-                {"error": result["error"]} if "error" in result else {"result": result})})
+            actions.append({"tool": name, "ok": "error" not in result, "args": _args(c["function"].get("arguments")),
+                            **({"error": result["error"]} if "error" in result else {"result": result})})
             new.append({"role": "tool", "tool_call_id": c["id"], "content": content})
     diary.hand_over_to_reception(practice, "Assistant could not complete a request: " + user_text[:200])
-    actions.append({"tool": "hand_over_to_reception", "ok": True, "result": {"reason": "too many steps"}})
+    actions.append({"tool": "hand_over_to_reception", "ok": True,
+                    "args": {"summary": "The assistant couldn't finish this request in time"}, "result": {}})
     return done("Sorry, I'm struggling with that one. " + HANDOVER_LINE)

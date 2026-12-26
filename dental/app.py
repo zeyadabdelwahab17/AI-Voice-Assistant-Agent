@@ -23,7 +23,7 @@ except ImportError:
 import streamlit as st  # noqa: E402
 
 import config  # noqa: E402
-from dental import diary, practices  # noqa: E402
+from dental import calllog, diary, practices  # noqa: E402
 from dental.agent import reply  # noqa: E402
 from dental.voice import tts_html  # noqa: E402
 from limits import DailyCounter, clean_text, validate_audio  # noqa: E402
@@ -35,7 +35,10 @@ log = logging.getLogger("voice_assistant.dental.app")
 MAX_TURNS = int(config.get("DENTAL_MAX_TURNS", "30"))
 GENERIC_ERROR = "Sorry, something went wrong. Please try again."
 MD_SPECIAL = set("\\`*_{}[]()#+-.!|<>~$:")
-CALL_KEYS = ("chat", "conversation", "turns", "speak_now", "notice", "call_practice")
+CALL_KEYS = ("chat", "conversation", "turns", "speak_now", "notice", "call_practice", "call_id", "call_logged")
+CALL_VIEW, LOG_VIEW = "📞 Call", "📋 Today's calls"
+OUTCOME_ICON = {calllog.BOOKED: "✅", calllog.MOVED: "🔁", calllog.CANCELLED: "✖️", calllog.HANDED: "🙋",
+                calllog.FAILED: "⚠️", calllog.ANSWERED: "💬"}
 
 
 def plain(text):
@@ -70,6 +73,15 @@ def new_call(practice):
     ss.conversation = [{"role": "assistant", "content": greeting(practice)}]
     ss.turns = 0
     ss.speak_now = False
+    ss.call_id = calllog.new_id()
+    ss.call_logged = False          # the call is written to the log at its first turn, not on page load
+
+
+def log_start(practice):
+    ss = st.session_state
+    if not ss.call_logged:
+        calllog.start(ss.call_id, practice, ss.chat[0][1])
+        ss.call_logged = True
 
 
 def sidebar(all_practices):
@@ -109,6 +121,40 @@ def sidebar(all_practices):
     return practice
 
 
+def calls_view(all_practices):
+    """Today's calls: what happened on each call, for the daily review."""
+    st.title("📋 Today's calls")
+    ids = ["all"] + list(all_practices)
+    pick = st.selectbox("Practice", ids, format_func=lambda i: "All practices" if i == "all" else all_practices[i].name,
+                        key="log_practice")
+    summaries = calllog.calls(practice_id=None if pick == "all" else pick)
+    t = calllog.totals(summaries)
+    cols = st.columns(7)
+    for col, key in zip(cols, ("Calls",) + calllog.OUTCOMES):
+        col.metric(key.replace(" (no booking)", "").replace("Handed to reception", "Handed off"), t[key])
+    if not summaries:
+        st.info("No calls yet today. Switch to 📞 Call and make one.")
+        return
+    st.caption("Newest first. Saved locally in dental/data/calls.jsonl.")
+    for s in summaries:
+        icons = " ".join(OUTCOME_ICON.get(o, "") for o in s["outcomes"])
+        label = (f"{icons} {s['started'][11:16]} · {s['practice_name']} · {s['outcome']} · "
+                 f"{s['turns']} turn{'s' if s['turns'] != 1 else ''}")
+        with st.expander(plain(label)):
+            for line in s["done"]:
+                st.markdown("✅ " + plain(line))
+            for r in s["handoff_reasons"]:
+                st.markdown("🙋 **Handed to reception:** " + plain(r))
+            for r in s["failure_reasons"]:
+                st.markdown("⚠️ **Failed:** " + plain(r))
+            for r in s["issues"]:
+                st.markdown("ℹ️ **Diary refused:** " + plain(r))
+            st.markdown("**Transcript**")
+            for who, text, via in s["transcript"]:
+                tag = " 🎙️" if via == "voice" else ""
+                st.markdown(f"**{who}{tag}:** " + plain(text))
+
+
 def run():
     all_practices = practices.load_all()
     practice = sidebar(all_practices)
@@ -117,6 +163,12 @@ def run():
         new_call(practice)
     ss.setdefault("notice", None)
     counter = daily_counter()
+
+    view = st.segmented_control("View", [CALL_VIEW, LOG_VIEW], default=CALL_VIEW, key="view",
+                                label_visibility="collapsed") or CALL_VIEW
+    if view == LOG_VIEW:
+        calls_view(all_practices)
+        return
 
     st.title("🦷 " + practice.name)
     st.caption(plain(practice.data["address"]) + " · AI receptionist demo · fictional practice, diary and patients")
@@ -140,37 +192,47 @@ def run():
     if sent is None:
         return
 
-    def stop(notice):
+    audio = getattr(sent, "audio", None)
+    via = "voice" if audio is not None else "typed"
+    typed = sent if isinstance(sent, str) else (getattr(sent, "text", "") or "")
+    text = None
+
+    def stop(notice, stage):
+        """Show a fixed, friendly notice and record why this turn failed."""
+        log_start(practice)
+        calllog.error(ss.call_id, practice, notice, stage, caller=text, via=via)
         ss.notice = notice
         st.rerun()
 
-    audio = getattr(sent, "audio", None)
-    typed = sent if isinstance(sent, str) else (getattr(sent, "text", "") or "")
     if audio is None:
         text, problem = clean_text(typed)
         if problem:
-            stop(problem)
+            stop(problem, "input")
     else:
         problem = validate_audio(audio.getvalue())
         if problem:
-            stop(problem)
+            stop(problem, "input")
     if not counter.try_acquire(config.MAX_DAILY_TURNS):
-        stop(DAILY_LIMIT_MSG)
+        stop(DAILY_LIMIT_MSG, "limit")
+    stage = "speech" if audio is not None else "assistant"
     try:
         with st.status("Listening…" if audio is not None else "Thinking…") as box:
             if audio is not None:
                 text = transcribe_whisper(audio.getvalue(), language="en")["text"]
                 if not text:
                     counter.release()
-                    stop("Sorry, I didn't catch any words. Please try again.")
+                    stop("Sorry, I didn't catch any words. Please try again.", "speech")
                 box.update(label="Thinking…")
+                stage = "assistant"
             answer, actions, ms = reply(practice, ss.conversation, text)
             used = ", ".join(a["tool"] for a in actions)
             box.update(label=f"Replied in {ms / 1000:.1f} s" + (f" · diary: {used}" if used else ""),
                        state="complete")
     except (STTError, LLMError) as e:
         counter.release()
-        stop(str(e))
+        stop(str(e), stage)
+    log_start(practice)
+    calllog.turn(ss.call_id, practice, text, answer, actions, via=via, ms=ms)
     ss.chat += [("user", text), ("assistant", answer)]
     ss.turns += 1
     ss.speak_now = True
@@ -181,4 +243,11 @@ try:
     run()
 except Exception as e:  # st.rerun/st.stop are BaseException, so they pass through
     log.exception("Unhandled error in dental page (%s)", type(e).__name__)
+    try:   # record the failure on the current call, if there is one
+        _ss = st.session_state
+        _p = practices.load_all().get(_ss.get("call_practice"))
+        if _p and _ss.get("call_id"):
+            calllog.error(_ss.call_id, _p, GENERIC_ERROR, "app")
+    except Exception:
+        log.exception("Could not write the call log")
     st.error(GENERIC_ERROR, icon="⚠️")
