@@ -53,7 +53,7 @@ faqs:
     a: Yes, we see children of all ages; under-18s must come with a parent or guardian.
 
 demo_patient:                    # existing booking for the move/cancel part of a demo call
-  name: John Smith
+  name: Jordan Example
   phone: "07700 900123"
   service: Check-up
   day_index: 1                   # 0 = first diary day

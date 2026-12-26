@@ -107,7 +107,7 @@ check("Kettleby: Friday ends at 14:00", max(s["start"][11:] for s in k_slots if 
 check("Kettleby: 15-minute grid", any(s["start"].endswith(":15") for s in k_slots))
 check("diaries are separate", not ({s["name"] for s in t_slots} & {s["name"] for s in k_slots}))
 check("both demo patients are in their diary",
-      diary.find_appointments(T, "John Smith", "07700 900123", now=NOW)["appointments"]
+      diary.find_appointments(T, "Jordan Example", "07700 900123", now=NOW)["appointments"]
       and diary.find_appointments(K, "Robin Example", "07700 900321", now=NOW)["appointments"])
 
 # availability respects service length, role, lunch and closing time
@@ -138,23 +138,23 @@ check("bad phone refused", raises(diary.book_appointment, T, "Ann Lee", "123", "
 check("find needs name + phone (+44 equals 0)",
       len(diary.find_appointments(T, "jane doe", "07700 900456", now=NOW)["appointments"]) == 1)
 check("wrong name finds nothing", not diary.find_appointments(T, "Bob Jones", "07700900456", now=NOW)["appointments"])
-john = diary.find_appointments(T, "John Smith", "07700 900123", now=NOW)["appointments"][0]
+john = diary.find_appointments(T, "Jordan Example", "07700 900123", now=NOW)["appointments"][0]
 check("booking over an existing appointment points to move", "move_appointment" in (raises(
-    diary.book_appointment, T, "John Smith", "07700900123", "Check-up", "Patel", f0["date"], "09:00",
+    diary.book_appointment, T, "Jordan Example", "07700900123", "Check-up", "Patel", f0["date"], "09:00",
     now=NOW) or ""))
 
 # move: wrong phone refused; move to a taken time changes nothing; a good move frees the old slot
 check("move with wrong phone refused", raises(diary.move_appointment, T, john["appointment_id"], "07700900999",
                                               f0["date"], f0["time"], now=NOW))
-before = diary.find_appointments(T, "John Smith", "07700900123", now=NOW)["appointments"][0]
+before = diary.find_appointments(T, "Jordan Example", "07700900123", now=NOW)["appointments"][0]
 raises(diary.move_appointment, T, john["appointment_id"], "07700900123", f0["date"], f0["time"],
        clinician=f0["clinician"], now=NOW)
-after = diary.find_appointments(T, "John Smith", "07700900123", now=NOW)["appointments"][0]
+after = diary.find_appointments(T, "Jordan Example", "07700900123", now=NOW)["appointments"][0]
 check("failed move leaves the appointment where it was", before == after)
 target = diary.check_availability(T, "Check-up", diary.open_days(T, TODAY)[3].isoformat(), "Patel", now=NOW)
 target = target["free_slots"][0]
 moved = diary.move_appointment(T, john["appointment_id"], "07700900123", target["date"], target["time"], now=NOW)
-now_at = diary.find_appointments(T, "John Smith", "07700900123", now=NOW)["appointments"]
+now_at = diary.find_appointments(T, "Jordan Example", "07700900123", now=NOW)["appointments"]
 con = diary.connect(T)
 old_free = con.execute("SELECT appointment_id FROM slots WHERE clinician_id=1 AND start=?",
                        (f"{john['date']} {john['time']}",)).fetchone()[0] is None
@@ -328,7 +328,7 @@ check("anonymise: name after 'my name is' and phone",
       an("My name is Emily Carter and my number is 07700 900456.", T)
       == "My name is Alex Example and my number is 07700 900555.")
 check("anonymise: demo patient becomes placeholders",
-      an("It's John Smith, 07700 900123.", T) == "It's {demo_name}, {demo_phone}.")
+      an("It's Jordan Example, 07700 900123.", T) == "It's {demo_name}, {demo_phone}.")
 check("anonymise: +44 numbers and known lower-case names",
       an("this is priya carter on +44 7700 900987", T, ["Priya Carter"]) == "this is Alex Example on 07700 900555")
 check("anonymise: \"I'm First Last\"", an("Hi, I'm Sam Sample, 07700 900556.", K).startswith("Hi, I'm Alex Example, 07700 9005"))
@@ -691,6 +691,8 @@ everything = " ".join(open(f, encoding="utf-8").read() for f in
                       and "data" + os.sep not in f and not f.endswith("test_dental.py"))
 check("demo patient renamed to an obviously fake name", K.data["demo_patient"]["name"] == "Robin Example"
       and "Sophie" not in everything and "Turner-Webb" not in everything)
+check("both demo patients have obviously fake names",
+      T.data["demo_patient"]["name"] == "Jordan Example" and "John Smith" not in everything)
 
 # ---------- daily quota: stop, don't retry ----------
 qcalls = {"n": 0}
