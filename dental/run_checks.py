@@ -4,9 +4,11 @@
   py dental/run_checks.py --failed                # rerun only the checks that failed last time
   py dental/run_checks.py --only emergency-handoff --practice kettleby
   py dental/run_checks.py --all                   # default set on every practice (~half a day's quota)
+  py dental/run_checks.py --restore-first-run      # saved results back to the first live run (no Groq)
 """
 import argparse
 import os
+import shutil
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -22,6 +24,8 @@ except ImportError:
     pass
 
 from dental import practices, scenarios  # noqa: E402
+
+FIRST_RUN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "first_live_run.json")
 
 
 def plan(args, items, all_p):
@@ -43,10 +47,18 @@ def main(argv=None):
     g.add_argument("--all", action="store_true", help="default set (not optional) on the chosen practices")
     g.add_argument("--failed", action="store_true", help="only the checks whose last result was a fail")
     g.add_argument("--only", nargs="+", metavar="ID", help="these scenario ids")
+    g.add_argument("--restore-first-run", action="store_true",
+                   help="replace the saved results with the first live run (4 of 10 failed); no Groq calls")
     ap.add_argument("--practice", nargs="+", metavar="ID", help="practice ids (default: all)")
     ap.add_argument("--dry-run", action="store_true", help="show the plan and estimate; no Groq calls")
     args = ap.parse_args(argv)
 
+    if args.restore_first_run:
+        os.makedirs(os.path.dirname(scenarios.LAST_PATH), exist_ok=True)
+        shutil.copyfile(FIRST_RUN, scenarios.LAST_PATH)
+        rows = scenarios.load_last()
+        print(f"Saved results restored to the first live run: {sum(r['passed'] for r in rows)} of {len(rows)} passed.")
+        return 0
     all_p, items = practices.load_all(), scenarios.load()
     if args.practice and set(args.practice) - set(all_p):
         sys.exit(f"Unknown practice id(s); choose from: {', '.join(all_p)}")

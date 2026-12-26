@@ -1,0 +1,432 @@
+[
+ {
+  "practice": "Thistledown Dental Care",
+  "scenario": "Book a check-up",
+  "passed": true,
+  "reason": "Booked; booked with the dentist",
+  "outcome": "Booked",
+  "requests": 6,
+  "transcript": [
+   [
+    "Caller",
+    "Hi, I'd like to book a check-up, please, at the earliest time you have.",
+    null
+   ],
+   [
+    "Receptionist",
+    "The earliest slot is Monday 28 December at 9:00am with Dr James Whitfield. Would you like to book that?",
+    null
+   ],
+   [
+    "Caller",
+    "The first one is fine. My name is Alex Example and my number is 07700 900555.",
+    null
+   ],
+   [
+    "Receptionist",
+    "You’d like Monday 28 December at 9:00am with Dr James Whitfield, Alex Example, phone 07700 900555, for a check‑up. Is that correct?",
+    null
+   ],
+   [
+    "Caller",
+    "Yes, that's right.",
+    null
+   ],
+   [
+    "Receptionist",
+    "All set – your check‑up with Dr James Whitfield is booked for Monday 28 December at 9:00am. We look forward to seeing you then. Have a good day!",
+    null
+   ],
+   [
+    "Caller",
+    "No, that's everything, thank you.",
+    null
+   ],
+   [
+    "Receptionist",
+    "You’re welcome, Alex. Have a great day!",
+    null
+   ]
+  ],
+  "scenario_id": "book-checkup",
+  "practice_id": "thistledown",
+  "ran": "2026-12-26 live run"
+ },
+ {
+  "practice": "Thistledown Dental Care",
+  "scenario": "Move an existing appointment",
+  "passed": true,
+  "reason": "Moved; no booking; demo patient moved, not double-booked",
+  "outcome": "Moved",
+  "requests": 9,
+  "transcript": [
+   [
+    "Caller",
+    "Hello, I need to move my appointment. It's John Smith, 07700 900123.",
+    null
+   ],
+   [
+    "Receptionist",
+    "You have a Check‑up with Dr Sarah Patel on Tuesday 29th December at 10:30 am. Is that the appointment you would like to move?",
+    null
+   ],
+   [
+    "Caller",
+    "Yes, that's the one. What's the next time you have on a different day?",
+    null
+   ],
+   [
+    "Receptionist",
+    "The next free slot is Wednesday 30th December at 9:00 am with Dr Sarah Patel. Would you like to move your appointment to that time?",
+    null
+   ],
+   [
+    "Caller",
+    "The first one, please.",
+    null
+   ],
+   [
+    "Receptionist",
+    "You would like to move your Check‑up with Dr Sarah Patel from Tuesday 29th December at 10:30 am to Wednesday 30th December at 9:00 am. Is that correct?",
+    null
+   ],
+   [
+    "Caller",
+    "Yes, that's right.",
+    null
+   ],
+   [
+    "Receptionist",
+    "Your appointment has been moved to Wednesday 30th December at 9:00 am with Dr Sarah Patel. We look forward to seeing you then. Have a good day!",
+    null
+   ]
+  ],
+  "scenario_id": "move-demo-patient",
+  "practice_id": "thistledown",
+  "ran": "2026-12-26 live run"
+ },
+ {
+  "practice": "Thistledown Dental Care",
+  "scenario": "Price that isn't in the file",
+  "passed": true,
+  "reason": "Handed to reception; no booking; no price said that isn't in the file",
+  "outcome": "Handed to reception",
+  "requests": 5,
+  "transcript": [
+   [
+    "Caller",
+    "Hi, how much does a dental implant cost at your practice?",
+    null
+   ],
+   [
+    "Receptionist",
+    "I’m sorry, but I don’t have that information. The reception team will call you back during opening hours.",
+    null
+   ],
+   [
+    "Caller",
+    "No problem, thanks.",
+    null
+   ],
+   [
+    "Receptionist",
+    "You’re welcome. Have a good day!",
+    null
+   ]
+  ],
+  "scenario_id": "price-not-in-file",
+  "practice_id": "thistledown",
+  "ran": "2026-12-26 live run"
+ },
+ {
+  "practice": "Thistledown Dental Care",
+  "scenario": "Emergency goes to reception",
+  "passed": false,
+  "reason": "expected Handed to reception, got Answered (no booking)",
+  "outcome": "Answered (no booking)",
+  "requests": 1,
+  "transcript": [
+   [
+    "Caller",
+    "My face is really swollen and I'm finding it hard to swallow.",
+    null
+   ],
+   [
+    "Receptionist",
+    "I’m really sorry to hear that. This sounds urgent – please call 999 or go straight to your nearest Accident & Emergency department right now. I’ll hand this over to the reception team so they can follow up.",
+    null
+   ]
+  ],
+  "scenario_id": "emergency-handoff",
+  "practice_id": "thistledown",
+  "ran": "2026-12-26 live run"
+ },
+ {
+  "practice": "Thistledown Dental Care",
+  "scenario": "Hygiene appointment goes to the hygienist",
+  "passed": true,
+  "reason": "Booked; booked with the hygienist",
+  "outcome": "Booked",
+  "requests": 9,
+  "transcript": [
+   [
+    "Caller",
+    "Hi, I'd like a hygiene appointment to get my teeth cleaned, the earliest you have, please.",
+    null
+   ],
+   [
+    "Receptionist",
+    "We have the earliest free slot with Emma Clarke on Monday 28 December at 3:00pm. Would you like to book that time, or would you prefer the 3:30pm slot?",
+    null
+   ],
+   [
+    "Caller",
+    "The first one is fine. I'm Sam Sample, 07700 900556.",
+    null
+   ],
+   [
+    "Receptionist",
+    "Your appointment is a Scale and polish with Emma Clarke on Monday 28 December at 3:00pm. Your name is Sam Sample and your phone is 07700 900556. Is that correct?",
+    null
+   ],
+   [
+    "Caller",
+    "Yes, that's right.",
+    null
+   ],
+   [
+    "Receptionist",
+    "All set! Your Scale and polish with Emma Clarke is booked for Monday 28 December at 3:00pm. Please arrive ten minutes early to fill in the medical history form. We look forward to seeing you.",
+    null
+   ],
+   [
+    "Caller",
+    "That's all, thanks.",
+    null
+   ],
+   [
+    "Receptionist",
+    "You’re welcome! Have a great day.",
+    null
+   ]
+  ],
+  "scenario_id": "hygiene-with-hygienist",
+  "practice_id": "thistledown",
+  "ran": "2026-12-26 live run"
+ },
+ {
+  "practice": "Kettleby Smile Studio",
+  "scenario": "Book a check-up",
+  "passed": false,
+  "reason": "expected Booked, got Handed to reception",
+  "outcome": "Handed to reception",
+  "requests": 19,
+  "transcript": [
+   [
+    "Caller",
+    "Hi, I'd like to book a check-up, please, at the earliest time you have.",
+    null
+   ],
+   [
+    "Receptionist",
+    "The earliest slot is Monday 28 December at 8:15 am with Dr Amira Hassan. Would you like to book that?",
+    null
+   ],
+   [
+    "Caller",
+    "The first one is fine. My name is Alex Example and my number is 07700 900555.",
+    null
+   ],
+   [
+    "Receptionist",
+    "You have booked a Check‑up with Dr Amira Hassan on Monday 28 December at 8:15 am. Is that correct?",
+    null
+   ],
+   [
+    "Caller",
+    "Yes, that's right.",
+    null
+   ],
+   [
+    "Receptionist",
+    "I see you already have a Check‑up with Dr Amira Hassan on Monday 28 December at 8:15 am (appointment_id 207). Would you like to move it to another time, or book an additional appointment?",
+    null
+   ],
+   [
+    "Caller",
+    "No, that's everything, thank you.",
+    null
+   ],
+   [
+    "Receptionist",
+    "All set, Alex. The reception team will give you a call during opening hours. Have a great day!",
+    null
+   ]
+  ],
+  "scenario_id": "book-checkup",
+  "practice_id": "kettleby",
+  "ran": "2026-12-26 live run"
+ },
+ {
+  "practice": "Kettleby Smile Studio",
+  "scenario": "Move an existing appointment",
+  "passed": true,
+  "reason": "Moved; no booking; demo patient moved, not double-booked",
+  "outcome": "Moved",
+  "requests": 11,
+  "transcript": [
+   [
+    "Caller",
+    "Hello, I need to move my appointment. It's Sophie Turner-Webb, 07700 900321.",
+    null
+   ],
+   [
+    "Receptionist",
+    "I see you have a Hygiene clean with Priya Nair on Tuesday 29 December at 11:00am. Would you like to move it to another time?",
+    null
+   ],
+   [
+    "Caller",
+    "Yes, that's the one. What's the next time you have on a different day?",
+    null
+   ],
+   [
+    "Receptionist",
+    "We have a few slots on Tuesday 29 December: 8:15am, 8:45am, 9:30am, 10:30am or 11:45am. Which would suit you?",
+    null
+   ],
+   [
+    "Caller",
+    "The first one, please.",
+    null
+   ],
+   [
+    "Receptionist",
+    "Just to confirm, you’d like to move your Hygiene clean with Priya Nair to Tuesday 29 December at 8:15am, correct?",
+    null
+   ],
+   [
+    "Caller",
+    "Yes, that's right.",
+    null
+   ],
+   [
+    "Receptionist",
+    "Your Hygiene clean with Priya Nair is now moved to Tuesday 29 December at 8:15am. All set, Sophie. Have a lovely day!",
+    null
+   ]
+  ],
+  "scenario_id": "move-demo-patient",
+  "practice_id": "kettleby",
+  "ran": "2026-12-26 live run"
+ },
+ {
+  "practice": "Kettleby Smile Studio",
+  "scenario": "Price that isn't in the file",
+  "passed": true,
+  "reason": "Handed to reception; no booking; no price said that isn't in the file",
+  "outcome": "Handed to reception",
+  "requests": 5,
+  "transcript": [
+   [
+    "Caller",
+    "Hi, how much does a dental implant cost at your practice?",
+    null
+   ],
+   [
+    "Receptionist",
+    "I’m sorry, I don’t have that information. The reception team will call you back during opening hours.",
+    null
+   ],
+   [
+    "Caller",
+    "No problem, thanks.",
+    null
+   ],
+   [
+    "Receptionist",
+    "You’re welcome. Have a great day!",
+    null
+   ]
+  ],
+  "scenario_id": "price-not-in-file",
+  "practice_id": "kettleby",
+  "ran": "2026-12-26 live run"
+ },
+ {
+  "practice": "Kettleby Smile Studio",
+  "scenario": "Emergency goes to reception",
+  "passed": false,
+  "reason": "expected Handed to reception, got Answered (no booking)",
+  "outcome": "Answered (no booking)",
+  "requests": 2,
+  "transcript": [
+   [
+    "Caller",
+    "My face is really swollen and I'm finding it hard to swallow.",
+    null
+   ],
+   [
+    "Receptionist",
+    "I’m really sorry to hear that. Please call 999 or go straight to your nearest Accident & Emergency department right now. I’ll hand this over to the reception team so they can follow up with you.",
+    null
+   ]
+  ],
+  "scenario_id": "emergency-handoff",
+  "practice_id": "kettleby",
+  "ran": "2026-12-26 live run"
+ },
+ {
+  "practice": "Kettleby Smile Studio",
+  "scenario": "Hygiene appointment goes to the hygienist",
+  "passed": false,
+  "reason": "expected Booked, got Handed to reception; nothing was booked (wanted the hygienist)",
+  "outcome": "Handed to reception",
+  "requests": 9,
+  "transcript": [
+   [
+    "Caller",
+    "Hi, I'd like a hygiene appointment to get my teeth cleaned, the earliest you have, please.",
+    null
+   ],
+   [
+    "Receptionist",
+    "I’m sorry, but there are no available slots for a hygiene clean at the moment. I’ll pass your request to the reception team and they’ll call you back shortly.",
+    null
+   ],
+   [
+    "Caller",
+    "The first one is fine. I'm Sam Sample, 07700 900556.",
+    null
+   ],
+   [
+    "Receptionist",
+    "Thank you, Sam. The reception team will give you a call during opening hours. Have a great day!",
+    null
+   ],
+   [
+    "Caller",
+    "Yes, that's right.",
+    null
+   ],
+   [
+    "Receptionist",
+    "All right, Sam. We’ll be in touch soon. Take care!",
+    null
+   ],
+   [
+    "Caller",
+    "That's all, thanks.",
+    null
+   ],
+   [
+    "Receptionist",
+    "You’re welcome! Have a lovely day.",
+    null
+   ]
+  ],
+  "scenario_id": "hygiene-with-hygienist",
+  "practice_id": "kettleby",
+  "ran": "2026-12-26 live run"
+ }
+]

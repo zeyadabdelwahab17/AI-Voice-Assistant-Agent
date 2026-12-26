@@ -376,7 +376,7 @@ check("judge: an unlisted price in a reply fails",
 sleeps = []
 with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
         mock.patch.object(groq_http, "_send", lambda url, **kw: Resp({}, 429, {"retry-after": "60"})):
-    rl = scenarios.replay(SC[3], T, tempfile.mkdtemp(), pause=0, sleep=sleeps.append)
+    rl = scenarios.replay(SC[0], T, tempfile.mkdtemp(), pause=0, sleep=sleeps.append)
 check("checks: rate limit waits and retries, then fails with a reason",
       sleeps == [scenarios.RATE_LIMIT_WAIT] * (scenarios.RATE_LIMIT_TRIES - 1) and not rl["passed"]
       and "rate limit" in rl["reason"])
@@ -536,6 +536,13 @@ check("check: booking survives a rate limit right after it", calllog.BOOKED in f
 with mock.patch.object(groq_http, "_send", boom), mock.patch.object(scenarios, "LAST_PATH", LAST), \
         mock.patch("sys.stdout", new_callable=__import__("io").StringIO) as out:
     rc = run_checks.main(["--failed", "--dry-run"])
+with mock.patch.object(groq_http, "_send", boom), mock.patch.object(scenarios, "LAST_PATH", LAST), \
+        mock.patch("sys.stdout", new_callable=__import__("io").StringIO) as out2:
+    rc2 = run_checks.main(["--restore-first-run"])
+first = scenarios.load_last(LAST)
+check("CLI: --restore-first-run brings back the first live run (6 of 10 passed)",
+      rc2 == 0 and len(first) == 10 and sum(r["passed"] for r in first) == 6
+      and len(scenarios.failed_pairs(ALL_SC, P, LAST)) == 4 and "6 of 10 passed" in out2.getvalue())
 check("CLI: --failed --dry-run lists the plan, no Groq", rc == 0 and "Thistledown Dental Care · Emergency goes to reception"
       in out.getvalue() and "1 check(s)" in out.getvalue())
 
