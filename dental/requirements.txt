@@ -1,3 +1,4 @@
 -r ../requirements.txt
 pyyaml>=6
 truststore>=0.9
+tzdata>=2024.1   # Europe/London on systems without a time zone database (Windows)

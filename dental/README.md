@@ -29,6 +29,14 @@ The private prices are made up for the demo.
 
 **Diary rules (enforced in code, not just asked for in the prompt).** One SQLite diary per practice,
 built from the practice file for the next 5 open days, with some slots already taken.
+- All times are UK time (Europe/London, with British Summer Time), never the machine's or the
+  server's clock: the diary, the call log, the checks and the daily cap. Times that have already
+  passed are never offered, booked or counted as free.
+- Both practices are closed on England and Wales bank holidays, from `dental/bank_holidays.json`
+  (copied from [gov.uk](https://www.gov.uk/bank-holidays.json), 2025 to 2029, with every date checked
+  against the bank holiday rules; the app never fetches it live). A practice file can add its own
+  closed days under `closures` (Kettleby closes on Saturday 26 December 2026; that year's Boxing Day
+  bank holiday is Monday 28th).
 - Only real free times that fit the whole service can be booked, with a clinician who does it (a
   hygiene clean goes to the hygienist).
 - Booking, moving and cancelling need a "yes" from the caller first. Before that yes, the receptionist

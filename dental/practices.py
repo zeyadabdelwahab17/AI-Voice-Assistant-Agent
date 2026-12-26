@@ -2,6 +2,8 @@
 
 A file is checked on load, so a typo fails loudly at startup instead of mid-call.
 """
+import datetime as dt
+import json
 import os
 import re
 from dataclasses import dataclass, field
@@ -9,10 +11,23 @@ from dataclasses import dataclass, field
 import yaml
 
 import config
+from dental import clock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PRACTICES_DIR = os.path.join(HERE, "practices")
 DATA_DIR = config.get("DENTAL_DATA_DIR", os.path.join(HERE, "data"))   # diaries + call log (gitignored)
+BANK_HOLIDAYS_PATH = os.path.join(HERE, "bank_holidays.json")          # from gov.uk, saved in the repo
+_BANK_HOLIDAYS = {}
+
+
+def bank_holidays():
+    """{date: name} for England and Wales, from dental/bank_holidays.json (never fetched live)."""
+    if not _BANK_HOLIDAYS:
+        with open(BANK_HOLIDAYS_PATH, encoding="utf-8") as f:
+            for e in json.load(f)["events"]:
+                name = e["title"] + (f" ({e['notes'].lower()})" if e.get("notes") else "")
+                _BANK_HOLIDAYS[dt.date.fromisoformat(e["date"])] = name
+    return _BANK_HOLIDAYS
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 DAY_NAMES = dict(zip(DAYS, ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")))
 REQUIRED = ("id", "name", "address", "phone", "slot_minutes", "opening_hours", "clinicians", "services",
@@ -53,6 +68,25 @@ class Practice:
         lunch = self.data.get("lunch")
         return _minutes(h[0]), _minutes(h[1]), (tuple(map(_minutes, lunch)) if lunch else None)
 
+    def closed_on(self, day):
+        """Why the practice is closed all day on `day` (a bank holiday or its own closure), or None."""
+        own = {str(c["date"]): c.get("reason") or "closed" for c in self.data.get("closures") or []}
+        if day.isoformat() in own:
+            return own[day.isoformat()]
+        if self.data.get("bank_holidays", "england-and-wales") and day in bank_holidays():
+            return bank_holidays()[day] + ", bank holiday"
+        return None
+
+    def closures_ahead(self, today, days=45):
+        """[(date, reason)] for whole-day closures from `today` on (bank holidays + its own)."""
+        out = []
+        for i in range(days):
+            d = today + dt.timedelta(days=i)
+            why = self.closed_on(d)
+            if why:
+                out.append((d, why))
+        return out
+
     def service(self, name):
         """Match a service by name, case-insensitive ('check up' == 'Check-up'). None if unknown."""
         key = re.sub(r"[^a-z]", "", str(name or "").lower())
@@ -61,9 +95,10 @@ class Practice:
                 return s
         return None
 
-    def facts(self):
+    def facts(self, today=None):
         """Plain-text fact sheet for the prompt: the ONLY practice information the model may use."""
         d = self.data
+        today = today or clock.today()
         hours = "; ".join(
             f"{DAY_NAMES[k]} {v[0]}-{v[1]}" if isinstance(v, list) else f"{DAY_NAMES[k]} closed"
             for k, v in d["opening_hours"].items())
@@ -88,6 +123,9 @@ class Practice:
             lines.append("Official NHS dental charges in England from " + str(nhs.get("applies_from", "")) + ": "
                          + "; ".join(f"{b['band']} {b['price']} ({b['covers']})" for b in bands.values())
                          + (f". {nhs['note']}" if nhs.get("note") else ""))
+        ahead = self.closures_ahead(today)
+        lines.append("Closed all day on England and Wales bank holidays" + (
+            ". Coming up: " + "; ".join(f"{x:%A} {x.day} {x:%B %Y}: {why}" for x, why in ahead) if ahead else ""))
         lines += [f"Policy - {k.replace('_', ' ')}: {v}" for k, v in d["policies"].items()]
         lines += [f"FAQ - {f['q']} -> {f['a']}" for f in d["faqs"]]
         return "\n".join(lines)
@@ -157,6 +195,11 @@ def validate(d, source=""):
         if s.get("nhs_band") and s["nhs_band"] not in bands:
             raise PracticeError(f"{where}service '{s['name']}' has nhs_band '{s['nhs_band']}', "
                                 "which isn't in nhs_charges.bands")
+    for c in d.get("closures") or []:
+        try:
+            dt.date.fromisoformat(str(c["date"]))
+        except (KeyError, TypeError, ValueError):
+            raise PracticeError(f"{where}each closure needs a date as \"YYYY-MM-DD\" and a reason")
     dp = d["demo_patient"]
     if not {"name", "phone", "service"} <= set(dp):
         raise PracticeError(f"{where}demo_patient needs name, phone and service")

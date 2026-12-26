@@ -16,7 +16,7 @@ import config
 import groq_http
 from llm import LLMError
 
-from dental import diary, emergency
+from dental import clock, diary, emergency
 from dental.practices import _amounts
 
 log = logging.getLogger("voice_assistant.dental")
@@ -193,11 +193,12 @@ def unknown_prices(practice, text):
 
 
 def system_message(practice, now=None):
-    now = now or dt.datetime.now()
+    now = now or clock.now()
     when = f"{now:%A} {now.day} {now:%B %Y}, {now:%H:%M}"
     days = [now.date() + dt.timedelta(days=i) for i in range(8)]
-    calendar = ", ".join(f"{d:%a} {d.day}={d.isoformat()}" for d in days)
-    content = PROMPT.format(name=practice.name, facts=practice.facts())
+    calendar = ", ".join(f"{d:%a} {d.day}={d.isoformat()}" + ("" if diary.slot_times(practice, d) else " (closed)")
+                         for d in days)
+    content = PROMPT.format(name=practice.name, facts=practice.facts(now.date()))
     return {"role": "system", "content": content + f"\n\nIt is now {when} (UK time).\nCalendar: {calendar}."}
 
 

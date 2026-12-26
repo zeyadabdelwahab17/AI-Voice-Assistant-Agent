@@ -11,7 +11,7 @@ import os
 import threading
 import uuid
 
-from dental import practices
+from dental import clock, practices
 
 _lock = threading.Lock()
 MAX_TEXT = 1000
@@ -37,7 +37,7 @@ def _clip(text):
 
 def _write(event, path=None, now=None):
     """path: a file, or a list (public mode: the visitor's in-memory log, never written to disk)."""
-    event = {"ts": (now or dt.datetime.now()).isoformat(timespec="seconds"), **event}
+    event = {"ts": (now or clock.now()).isoformat(timespec="seconds"), **event}
     if isinstance(path, list):
         path.append(json.loads(json.dumps(event, ensure_ascii=False)))
         return
@@ -185,7 +185,7 @@ def events_of(call_id, path=None):
 def calls(day=None, practice_id=None, path=None):
     """Summaries of the calls that started on `day` (default today), newest first.
     A call with no caller turn and no error (someone just opened the page) isn't a call."""
-    day = (day or dt.date.today()).isoformat()
+    day = (day or clock.today()).isoformat()
     grouped = {}
     for e in read_events(path):
         grouped.setdefault(e["call"], []).append(e)

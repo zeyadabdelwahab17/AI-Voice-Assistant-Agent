@@ -9,7 +9,6 @@ Settings (Streamlit secrets -> environment -> default), read each time so they c
 In public mode each visitor gets their own diary copies and an in-memory call log (never written to
 disk), so one visitor never sees another's calls or bookings.
 """
-import datetime as dt
 import os
 import shutil
 import tempfile
@@ -17,7 +16,7 @@ import threading
 import time
 
 import config
-from dental import diary
+from dental import clock, diary
 from dental.practices import HERE, Practice
 
 RESTING = ("The demo is resting until tomorrow: today's free allowance of AI requests is used up. "
@@ -52,9 +51,9 @@ def turn_limit():
 
 
 class DailyRequests:
-    """Groq requests used today by all visitors (in memory: resets at UTC midnight and on reboot)."""
+    """Groq requests used today by all visitors (in memory: resets at midnight UK time and on reboot)."""
 
-    def __init__(self, today=lambda: dt.datetime.now(dt.timezone.utc).date()):
+    def __init__(self, today=clock.today):
         self._today, self._lock, self._day, self.used = today, threading.Lock(), None, 0
 
     def _roll(self):

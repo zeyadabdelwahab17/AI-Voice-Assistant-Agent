@@ -55,11 +55,14 @@ faqs:
     a: We don't offer aligners at the moment; our dentists can refer you to a local orthodontist.
 
 demo_patient:
-  name: Sophie Turner-Webb
+  name: Robin Example
   phone: "07700 900321"
   service: Hygiene clean
   day_index: 1
   time: "11:00"
+
+closures:                         # the practice's own closed days, on top of England and Wales bank holidays
+  - {date: "2026-12-26", reason: "closed for Christmas"}   # a Saturday: Boxing Day's bank holiday is Monday 28th
 
 diary:
   working_days: 5

@@ -17,7 +17,7 @@ import yaml
 import json
 
 import config
-from dental import agent, calllog, diary, emergency
+from dental import agent, calllog, clock, diary, emergency
 from dental.practices import DATA_DIR, HERE, Practice
 from llm import LLMError
 
@@ -229,7 +229,7 @@ def replay(scenario, practice, folder, pause=None, sleep=time.sleep, budget=None
     p = sandbox(practice, folder)
     demo_before = _demo_appointments(p)
     conversation, events, replies, start_requests = [], [], [], agent.REQUESTS["count"]
-    ts = dt.datetime.now().isoformat(timespec="seconds")
+    ts = clock.now().isoformat(timespec="seconds")
     for i, raw in enumerate(scenario["caller"]):
         line = fill(raw, p)
         if i and pause:
@@ -269,7 +269,7 @@ def replay(scenario, practice, folder, pause=None, sleep=time.sleep, budget=None
     return {"practice": practice.name, "practice_id": practice.id, "scenario": scenario.get("name") or scenario["id"],
             "scenario_id": scenario["id"], "passed": passed, "reason": reason, "outcome": summary["outcome"],
             "requests": agent.REQUESTS["count"] - start_requests, "transcript": summary["transcript"],
-            "ran": dt.datetime.now().isoformat(timespec="seconds")}
+            "ran": clock.now().isoformat(timespec="seconds")}
 
 
 def default_set(scenarios):

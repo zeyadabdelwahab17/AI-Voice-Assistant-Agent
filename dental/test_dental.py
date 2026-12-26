@@ -108,7 +108,7 @@ check("Kettleby: 15-minute grid", any(s["start"].endswith(":15") for s in k_slot
 check("diaries are separate", not ({s["name"] for s in t_slots} & {s["name"] for s in k_slots}))
 check("both demo patients are in their diary",
       diary.find_appointments(T, "John Smith", "07700 900123", now=NOW)["appointments"]
-      and diary.find_appointments(K, "Sophie Turner-Webb", "07700 900321", now=NOW)["appointments"])
+      and diary.find_appointments(K, "Robin Example", "07700 900321", now=NOW)["appointments"])
 
 # availability respects service length, role, lunch and closing time
 fill = diary.check_availability(T, "Filling", limit=50, now=NOW)["free_slots"]
@@ -590,6 +590,107 @@ refused_conv = [dict(m) for m in booked_conv]
 refused_conv[2] = {"role": "tool", "tool_call_id": "b1", "content": json.dumps(agent.NEEDS_YES)}
 check("a booking the yes-check refused doesn't count as done", agent._writes_done(refused_conv) == set()
       and agent._writes_done(booked_conv) == {"book_appointment"})
+
+# ---------- UK time, bank holidays, closures, past slots ----------
+from dental import clock  # noqa: E402
+from zoneinfo import ZoneInfo  # noqa: E402
+
+utc = dt.timezone.utc
+check("UK time in winter = GMT", clock.to_uk(dt.datetime(2026, 12, 26, 23, 30, tzinfo=utc)) == dt.datetime(2026, 12, 26, 23, 30))
+check("UK time in summer = BST (UTC+1)",
+      clock.to_uk(dt.datetime(2026, 7, 1, 23, 30, tzinfo=utc)) == dt.datetime(2026, 7, 2, 0, 30))
+check("UK time from another zone",
+      clock.to_uk(dt.datetime(2026, 12, 27, 9, 0, tzinfo=ZoneInfo("America/New_York"))) == dt.datetime(2026, 12, 27, 14, 0))
+real = dt.datetime.now(ZoneInfo("Europe/London")).replace(tzinfo=None)
+check("clock.now() is London time, not the machine's", abs((clock.now() - real).total_seconds()) < 5)
+check("no code reads the machine clock directly",
+      not [f for f, src in sources.items() if not f.endswith("clock.py")
+           and re.search(r"datetime\.now\(|date\.today\(|utcnow\(", src)])
+
+bh = json.load(open(practices.BANK_HOLIDAYS_PATH, encoding="utf-8"))
+check("bank holidays file: gov.uk source, England and Wales",
+      "gov.uk/bank-holidays.json" in bh["source"] and bh["division"] == "england-and-wales" and len(bh["events"]) == 40)
+
+
+def _rules(y):  # independent check of the saved dates
+    a, b, c = y % 19, y // 100, y % 100
+    h = (19 * a + b - b // 4 - (b - (b + 8) // 25 + 1) // 3 + 15) % 30
+    l_ = (32 + 2 * (b % 4) + 2 * (c // 4) - h - c % 4) % 7
+    m = (a + 11 * h + 22 * l_) // 451
+    easter = dt.date(y, (h + l_ - 7 * m + 114) // 31, (h + l_ - 7 * m + 114) % 31 + 1)
+
+    def sub(d, taken=()):
+        while d.weekday() >= 5 or d in taken:
+            d += dt.timedelta(1)
+        return d
+
+    def mon(month, last):
+        d = dt.date(y, month + 1, 1) - dt.timedelta(1) if last else dt.date(y, month, 1)
+        return d - dt.timedelta(d.weekday()) if last else d + dt.timedelta((7 - d.weekday()) % 7)
+    xmas = sub(dt.date(y, 12, 25))
+    return [sub(dt.date(y, 1, 1)), easter - dt.timedelta(2), easter + dt.timedelta(1), mon(5, False), mon(5, True),
+            mon(8, True), xmas, sub(dt.date(y, 12, 26), {xmas})]
+
+
+check("bank holidays file: every date matches the rules",
+      [e["date"] for e in bh["events"]] == [d.isoformat() for y in range(2025, 2030) for d in _rules(y)])
+for p in (T, K):
+    for day in (dt.date(2026, 12, 25), dt.date(2026, 12, 26), dt.date(2026, 12, 28), dt.date(2027, 1, 1)):
+        check(f"{p.id}: closed on {day:%a %d %b}", diary.slot_times(p, day) == [])
+    check(f"{p.id}: open on Tue 29 Dec", diary.slot_times(p, dt.date(2026, 12, 29)) != [])
+check("28 Dec and 1 Jan are bank holidays; 26 Dec is a Saturday",
+      "Boxing Day" in T.closed_on(dt.date(2026, 12, 28)) and "New Year" in K.closed_on(dt.date(2027, 1, 1))
+      and practices.bank_holidays().get(dt.date(2026, 12, 26)) is None)
+check("Kettleby (open on Saturdays) closes on Sat 26 Dec by its own closure",
+      K.closed_on(dt.date(2026, 12, 26)) == "closed for Christmas" and K.hours("sat"))
+xmas_days = diary.open_days(K, dt.date(2026, 12, 24))
+check("diary skips the closed days", [d.isoformat() for d in xmas_days]
+      == ["2026-12-24", "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-02"])
+check("facts tell the model about the coming closures",
+      "Monday 28 December 2026: Boxing Day (substitute day), bank holiday" in K.facts(dt.date(2026, 12, 24))
+      and "Friday 1 January 2027" in T.facts(dt.date(2026, 12, 24)))
+cal = agent.system_message(T, dt.datetime(2026, 12, 24, 9, 0))["content"]
+check("prompt calendar marks closed days", "Mon 28=2026-12-28 (closed)" in cal and "Tue 29=2026-12-29," in cal)
+bad = json.loads(json.dumps(K.data))
+bad["closures"] = [{"date": "26/12/2026", "reason": "x"}]
+check("a badly written closure date is rejected", "closure" in (raises(practices.validate, bad) or ""))
+
+XM = practices.Practice(K.data, K.source)
+XM.db_path = os.path.join(tempfile.mkdtemp(), "xm.db")
+diary.reset(XM, dt.date(2026, 12, 24))
+r = diary.check_availability(XM, "Check-up", "2026-12-28", now=dt.datetime(2026, 12, 24, 8, 0))
+check("asking for a bank holiday: closed, with the next free times",
+      r["free_slots"] == [] and "closed on Monday 28 December: Boxing Day" in r["note"]
+      and r["next_free_slots"] and r["next_free_slots"][0]["date"] == "2026-12-24")
+late = dt.datetime(2026, 12, 24, 11, 50)
+r = diary.check_availability(XM, "Check-up", now=late)
+check("slots already past (UK time) are never offered", all(x["date"] + " " + x["time"] > "2026-12-24 11:50"
+                                                            for x in r["free_slots"]))
+grid_late = {(x["day"], x["clinician"]): x["free"] for x in diary.snapshot(XM, now=late)[0]}
+grid_early = {(x["day"], x["clinician"]): x["free"] for x in diary.snapshot(XM, now=dt.datetime(2026, 12, 24, 7, 0))[0]}
+check("slots already past aren't counted as free",
+      grid_late[("2026-12-24", "Dr Amira Hassan")] < grid_early[("2026-12-24", "Dr Amira Hassan")]
+      and grid_late[("2026-12-29", "Dr Amira Hassan")] == grid_early[("2026-12-29", "Dr Amira Hassan")])
+with mock.patch.object(clock, "now", lambda: dt.datetime(2026, 12, 31, 23, 0)):
+    check("default 'now' comes from the UK clock", diary.check_availability(XM, "Check-up")["free_slots"][0]["date"]
+          == "2027-01-02" and diary.snapshot(XM)[0][0]["free"] == 0)
+    raised = raises(diary.book_appointment, XM, "Alex Example", "07700 900555", "Check-up", "Dr Amira Hassan",
+                    "2026-12-31", "10:00")
+check("booking a past time (UK clock) is refused", "already passed" in (raised or ""))
+OLD = practices.Practice(dict(K.data, closures=[]), K.source)
+OLD.db_path = XM.db_path.replace("xm.db", "old.db")
+diary.reset(OLD, dt.date(2026, 12, 24))
+had_26 = diary.snapshot(OLD)[0]
+NEW = practices.Practice(K.data, K.source)
+NEW.db_path = OLD.db_path
+diary.ensure(NEW, dt.date(2026, 12, 24))
+check("an old diary with a now-closed day is rebuilt",
+      any(x["day"] == "2026-12-26" for x in had_26) and not any(x["day"] == "2026-12-26" for x in diary.snapshot(NEW)[0]))
+everything = " ".join(open(f, encoding="utf-8").read() for f in
+                      glob.glob("dental/**/*", recursive=True) if os.path.isfile(f) and f.endswith((".py", ".yaml", ".md", ".json"))
+                      and "data" + os.sep not in f and not f.endswith("test_dental.py"))
+check("demo patient renamed to an obviously fake name", K.data["demo_patient"]["name"] == "Robin Example"
+      and "Sophie" not in everything and "Turner-Webb" not in everything)
 
 # ---------- daily quota: stop, don't retry ----------
 qcalls = {"n": 0}

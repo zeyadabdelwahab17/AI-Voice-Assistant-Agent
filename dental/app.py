@@ -26,7 +26,7 @@ import streamlit as st  # noqa: E402
 import config  # noqa: E402
 import yaml  # noqa: E402
 
-from dental import calllog, diary, practices, public, scenarios  # noqa: E402
+from dental import calllog, clock, diary, practices, public, scenarios  # noqa: E402
 from dental.agent import QuotaError, reply  # noqa: E402
 from dental.voice import tts_html  # noqa: E402
 from limits import DailyCounter, clean_text, validate_audio  # noqa: E402
@@ -119,24 +119,7 @@ def sidebar(all_practices):
         practice = all_practices[pid]
         diary.ensure(practice)
         free, booked, notes = diary.snapshot(practice)
-        st.markdown("### 📒 Practice diary")
-        days = sorted({r["day"] for r in free})
-        names = [c["name"] for c in practice.clinicians]
-        grid = {n: {d: "–" for d in days} for n in names}
-        for r in free:
-            grid[r["clinician"]][r["day"]] = r["free"]
-        st.caption(f"Free {practice.slot}-minute slots (– = not working)")
-        st.dataframe({"Clinician": names,
-                      **{f"{dt.date.fromisoformat(d):%a %d}": [str(grid[n][d]) for n in names] for d in days}},
-                     hide_index=True, width="stretch")
-        st.caption("Patient appointments (demo patient + booked by the assistant)")
-        st.dataframe([{"When": diary.spoken(b["start"]), "Service": b["service"] or "", "Clinician": b["clinician"],
-                       "Patient": b["patient"]} for b in booked] or [{"When": "–"}],
-                     hide_index=True, width="stretch")
-        if notes:
-            st.caption("Notes for the reception team")
-            st.dataframe([{"Time": n["created"][11:], "Caller": n["caller"], "Note": n["summary"]} for n in notes],
-                         hide_index=True, width="stretch")
+        diary_panel(practice, free, booked, notes)
         st.divider()
         dp = practice.data["demo_patient"]
         st.caption("Demo patient: " + plain(f"{dp['name']} · {dp['phone']}") + " (fictional number)")
@@ -145,6 +128,43 @@ def sidebar(all_practices):
             new_call(practice)
             st.rerun()
     return practice
+
+
+def short_name(name):
+    """'Dr Jane Doe' -> 'Doe' (a narrow column header)."""
+    return name.split()[-1]
+
+
+def short_when(start):
+    """'2026-12-29 10:00' -> 'Tue 29 Dec, 10:00'."""
+    d = dt.datetime.strptime(start, "%Y-%m-%d %H:%M")
+    return f"{d:%a} {d.day} {d:%b}, {d:%H:%M}"
+
+
+def diary_panel(practice, free, booked, notes):
+    """The live diary, laid out for the normal sidebar width (about 300 px): days down, clinicians across."""
+    st.markdown("#### 📒 Diary")
+    days = sorted({r["day"] for r in free})
+    names = [c["name"] for c in practice.clinicians]
+    grid = {d: {n: "–" for n in names} for d in days}
+    for r in free:
+        grid[r["day"]][r["clinician"]] = str(r["free"])
+    st.caption(f"Free {practice.slot}-min slots from now (– = not working)")
+    st.table([{"Day": f"{dt.date.fromisoformat(d):%a %d}", **{short_name(n): grid[d][n] for n in names}}
+              for d in days])
+    ahead = practice.closures_ahead(clock.today(), days=21)
+    if ahead:
+        st.caption("Closed: " + plain("; ".join(f"{d:%a} {d.day} {d:%b}: {why}" for d, why in ahead)))
+    st.caption("Booked patients (demo patient + booked by the assistant)")
+    if not booked:
+        st.markdown("–")
+    for b in booked:
+        st.markdown("**" + plain(short_when(b["start"])) + "**  \n" + plain(f"{b['service'] or ''} · {b['clinician']}")
+                    + "  \n" + plain(b["patient"]))
+    if notes:
+        st.caption("Notes for the reception team")
+        for n in notes:
+            st.markdown("**" + plain(n["created"][11:]) + "** · " + plain(n["summary"]))
 
 
 def calls_view(all_practices):
