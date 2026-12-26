@@ -24,6 +24,7 @@ MAX_TOOL_ROUNDS = 6
 MAX_COMPLETION_TOKENS = int(config.get("DENTAL_MAX_COMPLETION_TOKENS", "400"))
 HANDOVER_LINE = "I'll pass that to the reception team and they'll call you back."
 NO_PRICE_LINE = "I'm sorry, I don't have that price to hand. " + HANDOVER_LINE
+REQUESTS = {"count": 0}   # Groq chat requests made by this process (the checks report their usage)
 
 PROMPT = """You are the virtual receptionist on the phone for {name}, a UK dental practice.
 Your replies are spoken aloud: polite, warm, professional British English (UK spelling), 1-2 short
@@ -197,6 +198,7 @@ def _chat(practice, messages):
     if model.startswith("openai/gpt-oss"):
         body.update(reasoning_effort=config.GROQ_REASONING_EFFORT, include_reasoning=False)
     for attempt in range(2):
+        REQUESTS["count"] += 1
         try:
             r = groq_http.post("/chat/completions", headers={"Authorization": f"Bearer {key}"}, json=body)
         except requests.exceptions.RequestException:

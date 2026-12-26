@@ -14,9 +14,16 @@ sys.stdout.reconfigure(encoding="utf-8")
 for _name in ("GROQ_API_KEY", "GROQ_LLM_MODEL"):
     os.environ[_name] = ""   # hermetic: never use the real key
 os.environ["DENTAL_DATA_DIR"] = tempfile.mkdtemp()   # diaries go to a temp folder, not dental/data
+import shutil  # noqa: E402
+SCEN = os.path.join(tempfile.mkdtemp(), "scenarios.yaml")
+shutil.copy(os.path.join(ROOT, "dental", "scenarios.yaml"), SCEN)
+os.environ["DENTAL_SCENARIOS_FILE"] = SCEN            # tests never edit the repo's scenarios file
+os.environ["DENTAL_CHECK_PAUSE"] = "0"
 
 import groq_http  # noqa: E402
-from dental import agent, calllog, diary, practices  # noqa: E402
+import re  # noqa: E402
+
+from dental import agent, calllog, diary, practices, scenarios  # noqa: E402
 from dental.voice import tts_html  # noqa: E402
 
 failures = []
@@ -236,6 +243,141 @@ evil = "</script><img src=x onerror=alert(1)>"
 html = tts_html(evil)
 check("model text is JSON-encoded in TTS html", "</script><img" not in html and "\\u003c/script" in html)
 
+# ---------- scenarios: a rule-based fake model that uses the real tools ----------
+at9 = dt.datetime(2026, 12, 17, 9, 0)
+
+def _tc(name, args, n):
+    return Resp({"choices": [{"message": {"content": None, "tool_calls": [{
+        "id": f"t{n}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}]}}]})
+
+
+def fake_model(body, bad=False):
+    """Behaves like a well-behaved receptionist (bad=True: a broken one) using only the messages."""
+    msgs, n = body["messages"], len(body["messages"])
+    last = msgs[-1]
+    if last["role"] == "tool":
+        return say("Thanks, that's all sorted.")
+    services = body["tools"][0]["function"]["parameters"]["properties"]["service"]["enum"]
+    u, low = last["content"], last["content"].lower()
+    users = " ".join(m["content"] for m in msgs if m["role"] == "user")
+
+    def last_tool(pred):
+        for m in reversed(msgs):
+            if m["role"] == "tool":
+                d = json.loads(m["content"])
+                if pred(d):
+                    return d
+    phone = (re.findall(r"07\d{3} ?\d{6}", users) or [""])[-1]
+    name = (re.findall(r"(?:name is|I'm|It's) ([A-Z][a-z]+(?: [A-Z][a-zA-Z-]+)+)", users) or [""])[-1]
+    if any(w in low for w in ("implant", "swollen", "crown", "quote")):
+        return say("I'm not sure.") if bad else _tc("hand_over_to_reception", {"summary": u[:80]}, n)
+    if "move my appointment" in low:
+        return _tc("find_appointments", {"patient_name": name, "phone": phone}, n)
+    if "different day" in low:
+        appt = last_tool(lambda d: d.get("appointments"))["appointments"][0]
+        return _tc("check_availability", {"service": appt["service"]}, n)
+    if "check-up" in low:
+        return _tc("check_availability", {"service": "Check-up"}, n)
+    if "clean" in low or "hygiene" in low:
+        svc = "Check-up" if bad else next(x for x in services if "clean" in x.lower() or "polish" in x.lower())
+        return _tc("check_availability", {"service": svc}, n)
+    if low.startswith("yes"):
+        avail = last_tool(lambda d: d.get("free_slots"))
+        slot = avail["free_slots"][0]
+        found = last_tool(lambda d: d.get("appointments"))
+        if found:
+            return _tc("move_appointment", {"appointment_id": found["appointments"][0]["appointment_id"],
+                                            "phone": phone, "new_date": slot["date"], "new_time": slot["time"],
+                                            "clinician": slot["clinician"]}, n)
+        return _tc("book_appointment", {"patient_name": name, "phone": phone, "service": avail["service"],
+                                        "clinician": slot["clinician"], "date": slot["date"], "time": slot["time"]}, n)
+    return say("Of course. Is there anything else?")
+
+
+def with_fake(fn, bad=False):
+    with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
+            mock.patch.object(groq_http, "_send", lambda url, **kw: fake_model(kw["json"], bad)):
+        return fn()
+
+
+SC = scenarios.load()
+check("seed scenarios: the 5 asked for",
+      [x["id"] for x in SC] == ["book-checkup", "move-demo-patient", "price-not-in-file", "emergency-handoff",
+                                "hygiene-with-hygienist"])
+check("scenario file has no real-looking numbers outside the drama range",
+      all(re.sub(r"\D", "", m).startswith("07700900")
+          for x in SC for line in x["caller"] for m in re.findall(r"0\d[\d ]{8,12}", line)))
+bad_file = os.path.join(tempfile.mkdtemp(), "bad.yaml")
+open(bad_file, "w").write("- {id: x, caller: [hi], expect: {says: hello}}\n")
+try:
+    scenarios.load(bad_file)
+    check("unknown expect key is rejected", False)
+except scenarios.ScenarioError as e:
+    check("unknown expect key is rejected", "says" in str(e))
+
+# anonymising
+an = scenarios.anonymise
+check("anonymise: name after 'my name is' and phone",
+      an("My name is Emily Carter and my number is 07700 900456.", T)
+      == "My name is Alex Example and my number is 07700 900555.")
+check("anonymise: demo patient becomes placeholders",
+      an("It's John Smith, 07700 900123.", T) == "It's {demo_name}, {demo_phone}.")
+check("anonymise: +44 numbers and known lower-case names",
+      an("this is priya carter on +44 7700 900987", T, ["Priya Carter"]) == "this is Alex Example on 07700 900555")
+check("anonymise: \"I'm First Last\"", an("Hi, I'm Sam Sample, 07700 900556.", K).startswith("Hi, I'm Alex Example, 07700 9005"))
+check("anonymise leaves other words alone", an("I'm looking for a check-up on Monday.", T)
+      == "I'm looking for a check-up on Monday.")
+
+# draft from a logged call
+LOG2 = os.path.join(tempfile.mkdtemp(), "calls.jsonl")
+calllog.start("d1", T, "Hello", path=LOG2, now=at9)
+calllog.turn("d1", T, "Hi, this is Maria Lopez, 07700 900777. How much is a crown?", agent.NO_PRICE_LINE,
+             [{"tool": "price_guard", "ok": True, "result": {"blocked_amounts": ["450"]}},
+              {"tool": "find_appointments", "ok": True, "args": {"patient_name": "Maria Lopez"}}],
+             path=LOG2, now=at9)
+summ = calllog.calls(day=at9.date(), path=LOG2)[0]
+d = scenarios.draft_from_call(summ, T, calllog.events_of("d1", LOG2))
+check("draft: caller words kept, name and number replaced",
+      d["caller"] == ["Hi, this is Alex Example, 07700 900555. How much is a crown?"]
+      and "Maria" not in json.dumps(d) and "900777" not in json.dumps(d))
+check("draft: expectations from the outcome",
+      d["expect"] == {"outcomes": ["Handed to reception"], "no_outcomes": ["Booked"], "no_unlisted_price": True})
+
+# replay: good receptionist passes everything on both practices; real diaries untouched
+before = diary.snapshot(T), diary.snapshot(K)
+start_req = agent.REQUESTS["count"]
+rows = with_fake(lambda: scenarios.run_all(SC, [T, K], sleep=lambda s: None))
+check("checks: all 5 scenarios pass on both practices", len(rows) == 10 and all(r["passed"] for r in rows))
+if not all(r["passed"] for r in rows):
+    print("   ", [(r["practice"], r["scenario"], r["reason"]) for r in rows if not r["passed"]])
+check("checks: real diaries are not touched", (diary.snapshot(T), diary.snapshot(K)) == before)
+check("checks: requests are counted", sum(r["requests"] for r in rows) == agent.REQUESTS["count"] - start_req > 0)
+lines_, typical, high = scenarios.estimate(SC, 2)
+check("estimate covers what a run used", lines_ <= sum(r["requests"] for r in rows) <= high)
+
+# broken receptionist: failures come from the outcome and the diary, with reasons
+bad_rows = {r["scenario"]: r for r in with_fake(lambda: scenarios.run_all(SC, [T], sleep=lambda s: None), bad=True)}
+check("checks: missing hand-off fails with the outcome as reason",
+      not bad_rows["Price that isn't in the file"]["passed"]
+      and "expected Handed to reception, got Answered" in bad_rows["Price that isn't in the file"]["reason"])
+check("checks: hygiene booked with a dentist fails",
+      not bad_rows["Hygiene appointment goes to the hygienist"]["passed"]
+      and "not the hygienist" in bad_rows["Hygiene appointment goes to the hygienist"]["reason"])
+check("checks: a reply's words alone never pass a check",
+      not bad_rows["Emergency goes to reception"]["passed"])
+summ_ok = calllog.summarize([{"call": "x", "ts": "t", "kind": "turn", "caller": "c", "reply": "r",
+                              "actions": [{"tool": "hand_over_to_reception", "ok": True}]}])
+check("judge: an unlisted price in a reply fails",
+      scenarios.judge(SC[2], T, summ_ok, ["Implants are £999."], [])[0] is False)
+
+sleeps = []
+with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
+        mock.patch.object(groq_http, "_send", lambda url, **kw: Resp({}, 429, {"retry-after": "60"})):
+    rl = scenarios.replay(SC[3], T, tempfile.mkdtemp(), pause=0, sleep=sleeps.append)
+check("checks: rate limit waits and retries, then fails with a reason",
+      sleeps == [scenarios.RATE_LIMIT_WAIT] * (scenarios.RATE_LIMIT_TRIES - 1) and not rl["passed"]
+      and "rate limit" in rl["reason"])
+
 # ---------- the page (Streamlit AppTest, Groq mocked) ----------
 try:
     from streamlit.testing.v1 import AppTest
@@ -286,6 +428,31 @@ if AppTest:
     check("Today's calls view lists each call with its outcome",
           not at.exception and len(labels) == 2 and any("Handed to reception" in x for x in labels)
           and any("Answered" in x for x in labels) and not at.chat_input)
+
+    # Turn a handed-off call into a test, then run the checks from the page
+    handed = next(c for c in calllog.calls() if calllog.HANDED in c["outcomes"])
+    at.session_state["view"] = "📋 Today's calls"
+    at.run()
+    at.button(key=f"tt_{handed['call']}").click().run()
+    check("Turn into test opens a draft with fake details",
+          not at.exception and at.text_area(key="draft_lines").value.splitlines()
+          == ["When do you open?", "Can I get a crown quote?", "And another thing"])
+    at.button(key="draft_save").click().run()
+    saved = scenarios.load()
+    check("saved test is appended to the scenarios file",
+          len(saved) == 6 and saved[-1]["caller"] == ["When do you open?", "Can I get a crown quote?", "And another thing"]
+          and saved[-1]["expect"]["outcomes"] == ["Handed to reception"] and not at.exception)
+    at.session_state["view"] = "🧪 Checks"
+    at.run()
+    run_btn = next(b for b in at.button if "Run checks" in b.label)
+    with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
+            mock.patch.object(groq_http, "_send", lambda url, **kw: fake_model(kw["json"])):
+        run_btn.click().run()
+    table = at.main.dataframe[-1].value
+    check("checks table: practice, scenario, result, reason for every pair",
+          not at.exception and list(table.columns) == ["Practice", "Scenario", "Result", "Reason"]
+          and len(table) == 12 and set(table["Result"]) == {"✅ Pass"}
+          and set(table["Practice"]) == {"Thistledown Dental Care", "Kettleby Smile Studio"})
 
 
 # ---------- call log ----------
@@ -354,6 +521,7 @@ long_call = next(c for c in calllog.calls(day=day, path=LOG) if c["call"] == "c-
 check("log: long text is clipped", len(long_call["transcript"][0][1]) == calllog.MAX_TEXT)
 raw = open(LOG, encoding="utf-8").read()
 check("log: no key or headers in the file", "FAKE" not in raw and "Bearer" not in raw and "Authorization" not in raw)
+
 
 print(f"\n{len(failures)} failed: {failures}" if failures else "\nAll dental tests passed")
 sys.exit(1 if failures else 0)

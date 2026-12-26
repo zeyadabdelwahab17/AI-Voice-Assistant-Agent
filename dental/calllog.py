@@ -50,8 +50,8 @@ def start(call_id, practice, greeting, path=None, now=None):
             "greeting": _clip(greeting)}, path, now)
 
 
-def turn(call_id, practice, caller, reply, actions, via="typed", ms=None, path=None, now=None):
-    """One caller turn. actions: the list agent.reply returned."""
+def compact(actions):
+    """agent.reply's actions -> the small, safe shape stored in the log (and used by the checks)."""
     kept = []
     for a in actions or []:
         item = {"tool": a.get("tool"), "ok": bool(a.get("ok"))}
@@ -68,8 +68,25 @@ def turn(call_id, practice, caller, reply, actions, via="typed", ms=None, path=N
             r = a.get("result") or {}
             item["detail"] = _clip(r.get("when") or r.get("to") or r.get("was") or "")
         kept.append(item)
+    return kept
+
+
+def people(actions):
+    """Patient/caller names the receptionist used in tool calls (so a call can be anonymised later)."""
+    out = []
+    for a in actions or []:
+        for k in ("patient_name", "caller_name"):
+            v = (a.get("args") or {}).get(k)
+            if isinstance(v, str) and v.strip() and v.strip() not in out:
+                out.append(_clip(v.strip()))
+    return out
+
+
+def turn(call_id, practice, caller, reply, actions, via="typed", ms=None, path=None, now=None):
+    """One caller turn. actions: the list agent.reply returned."""
     _write({"call": call_id, "practice": practice.id, "practice_name": practice.name, "kind": "turn",
-            "via": via, "caller": _clip(caller), "reply": _clip(reply), "actions": kept, "ms": ms}, path, now)
+            "via": via, "caller": _clip(caller), "reply": _clip(reply), "actions": compact(actions),
+            "people": people(actions), "ms": ms}, path, now)
 
 
 def error(call_id, practice, message, stage, caller=None, via=None, path=None, now=None):
@@ -134,6 +151,10 @@ def summarize(events):
             "started": first["ts"], "ended": events[-1]["ts"], "turns": turns, "outcomes": outcomes,
             "outcome": " · ".join(outcomes), "handoff_reasons": handoffs, "failure_reasons": failures,
             "issues": issues, "done": done, "transcript": transcript}
+
+
+def events_of(call_id, path=None):
+    return [e for e in read_events(path) if e["call"] == call_id]
 
 
 def calls(day=None, practice_id=None, path=None):

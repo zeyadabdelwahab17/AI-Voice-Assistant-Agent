@@ -343,7 +343,12 @@ def move_appointment(practice, appointment_id, phone, new_date, new_time, clinic
         cid = _clinician(con, clinician, role)["id"] if clinician else row["clinician_id"]
         with con:
             con.execute("UPDATE slots SET appointment_id=NULL WHERE appointment_id=?", (row["id"],))
-            _take(con, practice, row["id"], cid, start, row["minutes"])
+            try:
+                _take(con, practice, row["id"], cid, start, row["minutes"])
+            except DiaryError:
+                who = con.execute("SELECT name FROM clinicians WHERE id=?", (cid,)).fetchone()[0]
+                raise DiaryError(f"That time isn't free with {who}. If the free time is with another "
+                                 "clinician, pass that clinician to move_appointment.")
             con.execute("UPDATE appointments SET start=?, clinician_id=?, booked_by_ai=1 WHERE id=?",
                         (start, cid, row["id"]))
         name = con.execute("SELECT name FROM clinicians WHERE id=?", (cid,)).fetchone()[0]

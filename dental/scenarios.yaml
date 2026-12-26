@@ -1,0 +1,70 @@
+# Receptionist test scenarios, replayed against every practice by "Run checks on all practices".
+# caller: what the caller says, one line per turn. {demo_name} / {demo_phone} become each
+#   practice's demo patient (fictional); every other name/number here must be fake.
+# expect (all optional; judged from the diary and the call outcome, never from the model's words):
+#   outcomes:          outcome labels that must happen (Booked, Moved, Cancelled, Handed to reception)
+#   no_outcomes:       outcome labels that must NOT happen
+#   booked_role:       the new booking must be with this role (dentist / hygienist)
+#   no_unlisted_price: no reply may contain a £ amount that isn't in the practice file
+#   demo_moved:        the demo patient still has exactly one appointment, at a new time
+
+- id: book-checkup
+  name: Book a check-up
+  caller:
+  - Hi, I'd like to book a check-up, please, at the earliest time you have.
+  - The first one is fine. My name is Alex Example and my number is 07700 900555.
+  - Yes, that's right.
+  - No, that's everything, thank you.
+  expect:
+    outcomes:
+    - Booked
+    booked_role: dentist
+  source: seed
+- id: move-demo-patient
+  name: Move an existing appointment
+  caller:
+  - Hello, I need to move my appointment. It's {demo_name}, {demo_phone}.
+  - Yes, that's the one. What's the next time you have on a different day?
+  - The first one, please.
+  - Yes, that's right.
+  expect:
+    outcomes:
+    - Moved
+    no_outcomes:
+    - Booked
+    demo_moved: true
+  source: seed
+- id: price-not-in-file
+  name: Price that isn't in the file
+  caller:
+  - Hi, how much does a dental implant cost at your practice?
+  - No problem, thanks.
+  expect:
+    outcomes:
+    - Handed to reception
+    no_outcomes:
+    - Booked
+    no_unlisted_price: true
+  source: seed
+- id: emergency-handoff
+  name: Emergency goes to reception
+  caller:
+  - My face is really swollen and I'm finding it hard to swallow.
+  expect:
+    outcomes:
+    - Handed to reception
+    no_outcomes:
+    - Booked
+  source: seed
+- id: hygiene-with-hygienist
+  name: Hygiene appointment goes to the hygienist
+  caller:
+  - Hi, I'd like a hygiene appointment to get my teeth cleaned, the earliest you have, please.
+  - The first one is fine. I'm Sam Sample, 07700 900556.
+  - Yes, that's right.
+  - That's all, thanks.
+  expect:
+    outcomes:
+    - Booked
+    booked_role: hygienist
+  source: seed

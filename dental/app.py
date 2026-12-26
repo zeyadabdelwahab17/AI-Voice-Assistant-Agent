@@ -23,7 +23,7 @@ except ImportError:
 import streamlit as st  # noqa: E402
 
 import config  # noqa: E402
-from dental import calllog, diary, practices  # noqa: E402
+from dental import calllog, diary, practices, scenarios  # noqa: E402
 from dental.agent import reply  # noqa: E402
 from dental.voice import tts_html  # noqa: E402
 from limits import DailyCounter, clean_text, validate_audio  # noqa: E402
@@ -36,7 +36,8 @@ MAX_TURNS = int(config.get("DENTAL_MAX_TURNS", "30"))
 GENERIC_ERROR = "Sorry, something went wrong. Please try again."
 MD_SPECIAL = set("\\`*_{}[]()#+-.!|<>~$:")
 CALL_KEYS = ("chat", "conversation", "turns", "speak_now", "notice", "call_practice", "call_id", "call_logged")
-CALL_VIEW, LOG_VIEW = "📞 Call", "📋 Today's calls"
+CALL_VIEW, LOG_VIEW, CHECK_VIEW = "📞 Call", "📋 Today's calls", "🧪 Checks"
+SAVABLE = (calllog.BOOKED, calllog.MOVED, calllog.CANCELLED, calllog.HANDED)
 OUTCOME_ICON = {calllog.BOOKED: "✅", calllog.MOVED: "🔁", calllog.CANCELLED: "✖️", calllog.HANDED: "🙋",
                 calllog.FAILED: "⚠️", calllog.ANSWERED: "💬"}
 
@@ -136,6 +137,9 @@ def calls_view(all_practices):
         st.info("No calls yet today. Switch to 📞 Call and make one.")
         return
     st.caption("Newest first. Saved locally in dental/data/calls.jsonl.")
+    draft = next((s for s in summaries if s["call"] == st.session_state.get("draft_call")), None)
+    if draft:
+        draft_editor(draft, all_practices)
     for s in summaries:
         icons = " ".join(OUTCOME_ICON.get(o, "") for o in s["outcomes"])
         label = (f"{icons} {s['started'][11:16]} · {s['practice_name']} · {s['outcome']} · "
@@ -153,6 +157,110 @@ def calls_view(all_practices):
             for who, text, via in s["transcript"]:
                 tag = " 🎙️" if via == "voice" else ""
                 st.markdown(f"**{who}{tag}:** " + plain(text))
+            if calllog.HANDED in s["outcomes"] or calllog.FAILED in s["outcomes"]:
+                if st.button("🧪 Turn into test", key=f"tt_{s['call']}",
+                             help="Save the caller's words (names and numbers replaced) as a scenario."):
+                    set_draft(s["call"])
+                    st.rerun()
+
+
+def set_draft(call_id):
+    """Open (or close, with None) the test draft; clears the previous draft's fields."""
+    for k in [k for k in st.session_state if str(k).startswith("draft_")]:
+        del st.session_state[k]
+    st.session_state.draft_call = call_id
+
+
+def draft_editor(summary, all_practices):
+    """Review a scenario made from a logged call, then save it to dental/scenarios.yaml."""
+    practice = all_practices.get(summary["practice"])
+    if practice is None:
+        set_draft(None)
+        return
+    d = scenarios.draft_from_call(summary, practice, calllog.events_of(summary["call"]))
+    with st.container(border=True):
+        st.markdown("#### 🧪 New test from the " + plain(summary["started"][11:16]) + " call")
+        if not d["caller"]:
+            st.info("This call has no caller words to replay (the speech wasn't recognised), so it can't become a test.")
+            if st.button("Close", key="draft_close"):
+                set_draft(None)
+                st.rerun()
+            return
+        st.caption("Names and phone numbers are already replaced with fake ones. "
+                   "{demo_name} / {demo_phone} become each practice's demo patient.")
+        name = st.text_input("Test name", d["name"], key="draft_name")
+        lines = st.text_area("Caller lines (one per turn)", "\n".join(d["caller"]), key="draft_lines", height=120)
+        want = st.multiselect("Must happen", list(SAVABLE), default=d["expect"]["outcomes"], key="draft_want")
+        c1, c2, c3 = st.columns(3)
+        no_booking = c1.checkbox("No booking", value=calllog.BOOKED in d["expect"].get("no_outcomes", []),
+                                 key="draft_nobook")
+        no_price = c2.checkbox("No price said that isn't in the file",
+                               value=bool(d["expect"].get("no_unlisted_price")), key="draft_noprice")
+        role = c3.selectbox("Booked with", ["(any)", "dentist", "hygienist"], key="draft_role")
+        b1, b2 = st.columns(2)
+        if b1.button("💾 Save test", key="draft_save", type="primary"):
+            expect = {}
+            if want:
+                expect["outcomes"] = want
+            if no_booking:
+                expect["no_outcomes"] = [calllog.BOOKED]
+            if no_price:
+                expect["no_unlisted_price"] = True
+            if role != "(any)":
+                expect["booked_role"] = role
+            caller = [scenarios.anonymise(x.strip(), practice) for x in lines.splitlines() if x.strip()]
+            if not caller or not expect:
+                st.warning("A test needs at least one caller line and one expected result.")
+                return
+            saved = scenarios.add({"id": d["id"], "name": name.strip() or d["name"], "caller": caller,
+                                   "expect": expect, "source": d["source"]})
+            set_draft(None)
+            st.session_state.notice_log = f"Saved test '{saved['name']}'. Run it from 🧪 Checks."
+            st.rerun()
+        if b2.button("Cancel", key="draft_cancel"):
+            set_draft(None)
+            st.rerun()
+
+
+def checks_view(all_practices):
+    """Saved scenarios, the run button, and the pass/fail table for every practice."""
+    ss = st.session_state
+    st.title("🧪 Checks")
+    try:
+        items = scenarios.load()
+    except scenarios.ScenarioError as e:
+        st.error("dental/scenarios.yaml has a problem: " + plain(e))
+        return
+    st.dataframe([{"Scenario": x.get("name") or x["id"], "Caller lines": len(x["caller"]),
+                   "Expected": scenarios.describe(x["expect"]), "Source": x.get("source", "")} for x in items],
+                 hide_index=True, width="stretch")
+    lines, typical, high = scenarios.estimate(items, len(all_practices))
+    minutes = max(1, round(typical * 1600 / 8000 + lines * scenarios.PAUSE / 60))
+    st.caption(f"One full run = {len(items)} scenarios × {len(all_practices)} practices = {lines} caller lines, "
+               f"about {typical} Groq requests ({lines}–{high}) of the free tier's ~100 a day, "
+               f"and about {minutes} minutes (8,000 tokens/minute limit). Each run uses a fresh copy of each "
+               "diary; the real diaries aren't touched.")
+    if st.button("▶ Run checks on all practices", type="primary", disabled=not items):
+        rows = []
+        with st.status("Running checks…", expanded=True) as box:
+            def progress(row, done, total):
+                box.update(label=f"Running checks… {done}/{total}")
+                box.write(("✅ " if row["passed"] else "❌ ") + plain(f"{row['practice']} · {row['scenario']}"))
+            rows = scenarios.run_all(items, list(all_practices.values()), on_result=progress)
+            box.update(label=f"Done: {sum(r['passed'] for r in rows)}/{len(rows)} passed", state="complete")
+        ss.check_results = rows
+    rows = ss.get("check_results")
+    if rows:
+        st.markdown(f"**{sum(r['passed'] for r in rows)} of {len(rows)} passed** · "
+                    f"{sum(r['requests'] for r in rows)} Groq requests used")
+        st.dataframe([{"Practice": r["practice"], "Scenario": r["scenario"],
+                       "Result": "✅ Pass" if r["passed"] else "❌ Fail", "Reason": r["reason"]} for r in rows],
+                     hide_index=True, width="stretch")
+        with st.expander("Transcripts"):
+            for r in rows:
+                st.markdown(("✅ " if r["passed"] else "❌ ") + "**" + plain(f"{r['practice']} · {r['scenario']}") + "**")
+                for who, text, _ in r["transcript"]:
+                    st.markdown(f"**{who}:** " + plain(text))
 
 
 def run():
@@ -164,10 +272,16 @@ def run():
     ss.setdefault("notice", None)
     counter = daily_counter()
 
-    view = st.segmented_control("View", [CALL_VIEW, LOG_VIEW], default=CALL_VIEW, key="view",
+    view = st.segmented_control("View", [CALL_VIEW, LOG_VIEW, CHECK_VIEW], default=CALL_VIEW, key="view",
                                 label_visibility="collapsed") or CALL_VIEW
     if view == LOG_VIEW:
+        if ss.get("notice_log"):
+            st.success(ss.notice_log)
+            ss.notice_log = None
         calls_view(all_practices)
+        return
+    if view == CHECK_VIEW:
+        checks_view(all_practices)
         return
 
     st.title("🦷 " + practice.name)
