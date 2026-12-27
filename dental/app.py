@@ -155,7 +155,7 @@ def diary_panel(practice, notes):
                 else plain(STATUS_TEXT[c["status"]]))
         st.markdown(f"**{plain(c['name'])}** · {plain(c['role'])}  \n" + line)
     if view["closed"]:
-        st.caption("Closed: " + plain(" · ".join(f"{diary.day_label(d)} ({why})" for d, why in view["closed"])))
+        st.caption("Closed:  \n" + "  \n".join(plain(f"{diary.day_label(d)}: {why}") for d, why in view["closed"]))
     st.markdown("**Booked**")
     if not view["booked"]:
         st.caption("Nothing booked yet.")

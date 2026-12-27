@@ -647,7 +647,7 @@ xmas_days = diary.open_days(K, dt.date(2026, 12, 24))
 check("diary skips the closed days", [d.isoformat() for d in xmas_days]
       == ["2026-12-24", "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-02"])
 check("facts tell the model about the coming closures",
-      "Monday 28 December 2026: Boxing Day (substitute day), bank holiday" in K.facts(dt.date(2026, 12, 24))
+      "Monday 28 December 2026: bank holiday (Boxing Day)" in K.facts(dt.date(2026, 12, 24))
       and "Friday 1 January 2027" in T.facts(dt.date(2026, 12, 24)))
 cal = agent.system_message(T, dt.datetime(2026, 12, 24, 9, 0))["content"]
 check("prompt calendar marks closed days", "Mon 28=2026-12-28 (closed)" in cal and "Tue 29=2026-12-29," in cal)
@@ -660,7 +660,7 @@ XM.db_path = os.path.join(tempfile.mkdtemp(), "xm.db")
 diary.reset(XM, dt.date(2026, 12, 24))
 r = diary.check_availability(XM, "Check-up", "2026-12-28", now=dt.datetime(2026, 12, 24, 8, 0))
 check("asking for a bank holiday: closed, with the next free times",
-      r["free_slots"] == [] and "closed on Monday 28 December: Boxing Day" in r["note"]
+      r["free_slots"] == [] and "closed on Monday 28 December: bank holiday (Boxing Day)." in r["note"]
       and r["next_free_slots"] and r["next_free_slots"][0]["date"] == "2026-12-24")
 late = dt.datetime(2026, 12, 24, 11, 50)
 r = diary.check_availability(XM, "Check-up", now=late)
@@ -721,10 +721,14 @@ ov = diary.overview(OV, now=ov_now)
 by = {c["name"]: c for c in ov["clinicians"]}
 check("overview: a fully booked clinician says so", by["Dr Tom Okafor"]["status"] == "full")
 check("overview: closed days with the reason",
-      [(d.isoformat(), why) for d, why in ov["closed"]][:4] == [("2026-12-25", "Christmas Day, bank holiday"),
+      [(d.isoformat(), why) for d, why in ov["closed"]][:4] == [("2026-12-25", "bank holiday (Christmas Day)"),
                                                                 ("2026-12-26", "closed for Christmas"),
-                                                                ("2026-12-28", "Boxing Day (substitute day), bank holiday"),
-                                                                ("2027-01-01", "New Year’s Day, bank holiday")])
+                                                                ("2026-12-28", "bank holiday (Boxing Day)"),
+                                                                ("2027-01-01", "bank holiday (New Year’s Day)")])
+check("closed days read 'Mon 28 Dec: bank holiday (Boxing Day)', no brackets inside brackets",
+      [f"{diary.day_label(d)}: {why}" for d, why in ov["closed"] if d.isoformat() in ("2026-12-28", "2027-01-01")]
+      == ["Mon 28 Dec: bank holiday (Boxing Day)", "Fri 1 Jan: bank holiday (New Year’s Day)"]
+      and not any(re.search(r"\([^)]*\(", why) for _, why in ov["closed"]))
 wk = {w["day"]: w for w in ov["week"]}
 check("full week: free / busy / off / closed, no numbers",
       wk["2026-12-26"]["closed"] and wk["2026-12-29"]["cells"]["Dr Tom Okafor"] == "Busy"

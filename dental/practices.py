@@ -25,8 +25,7 @@ def bank_holidays():
     if not _BANK_HOLIDAYS:
         with open(BANK_HOLIDAYS_PATH, encoding="utf-8") as f:
             for e in json.load(f)["events"]:
-                name = e["title"] + (f" ({e['notes'].lower()})" if e.get("notes") else "")
-                _BANK_HOLIDAYS[dt.date.fromisoformat(e["date"])] = name
+                _BANK_HOLIDAYS[dt.date.fromisoformat(e["date"])] = e["title"]     # e.g. "Boxing Day"
     return _BANK_HOLIDAYS
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 DAY_NAMES = dict(zip(DAYS, ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")))
@@ -74,7 +73,7 @@ class Practice:
         if day.isoformat() in own:
             return own[day.isoformat()]
         if self.data.get("bank_holidays", "england-and-wales") and day in bank_holidays():
-            return bank_holidays()[day] + ", bank holiday"
+            return f"bank holiday ({bank_holidays()[day]})"
         return None
 
     def closures_ahead(self, today, days=45):
