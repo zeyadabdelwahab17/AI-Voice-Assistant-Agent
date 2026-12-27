@@ -26,7 +26,7 @@ import streamlit as st  # noqa: E402
 import config  # noqa: E402
 import yaml  # noqa: E402
 
-from dental import calllog, clock, diary, practices, public, scenarios  # noqa: E402
+from dental import calllog, diary, practices, public, scenarios  # noqa: E402
 from dental.agent import QuotaError, reply  # noqa: E402
 from dental.voice import tts_html  # noqa: E402
 from limits import DailyCounter, clean_text, validate_audio  # noqa: E402
@@ -118,8 +118,8 @@ def sidebar(all_practices):
                            help="Each practice has its own settings file and its own diary.")
         practice = all_practices[pid]
         diary.ensure(practice)
-        free, booked, notes = diary.snapshot(practice)
-        diary_panel(practice, free, booked, notes)
+        notes = diary.snapshot(practice)[2]
+        diary_panel(practice, notes)
         st.divider()
         dp = practice.data["demo_patient"]
         st.caption("Demo patient: " + plain(f"{dp['name']} · {dp['phone']}") + " (fictional number)")
@@ -130,41 +130,63 @@ def sidebar(all_practices):
     return practice
 
 
+# Static CSS only (no user, model or practice text): the "just booked / just moved" flash in the sidebar.
+FLASH_CSS = """<style>
+@keyframes dental-flash { 0%, 60% { background: rgba(124, 92, 255, .38); box-shadow: 0 0 0 2px #7C5CFF; }
+                          100% { background: transparent; box-shadow: 0 0 0 0 transparent; } }
+[class*="st-key-booked_new_"] { animation: dental-flash 7s ease-out 1 both; border-radius: 8px; padding: 4px 6px; }
+</style>"""
+STATUS_TEXT = {"full": "Fully booked in the coming days", "off": "Not working in the coming days"}
+
+
 def short_name(name):
     """'Dr Jane Doe' -> 'Doe' (a narrow column header)."""
     return name.split()[-1]
 
 
-def short_when(start):
-    """'2026-12-29 10:00' -> 'Tue 29 Dec, 10:00'."""
-    d = dt.datetime.strptime(start, "%Y-%m-%d %H:%M")
-    return f"{d:%a} {d.day} {d:%b}, {d:%H:%M}"
-
-
-def diary_panel(practice, free, booked, notes):
-    """The live diary, laid out for the normal sidebar width (about 300 px): days down, clinicians across."""
+def diary_panel(practice, notes):
+    """The live diary for someone seeing it for the first time, at the normal sidebar width (~300 px)."""
+    ss = st.session_state
+    view = diary.overview(practice)
+    st.markdown(FLASH_CSS, unsafe_allow_html=True)
     st.markdown("#### 📒 Diary")
-    days = sorted({r["day"] for r in free})
-    names = [c["name"] for c in practice.clinicians]
-    grid = {d: {n: "–" for n in names} for d in days}
-    for r in free:
-        grid[r["day"]][r["clinician"]] = str(r["free"])
-    st.caption(f"Free {practice.slot}-min slots from now (– = not working)")
-    st.table([{"Day": f"{dt.date.fromisoformat(d):%a %d}", **{short_name(n): grid[d][n] for n in names}}
-              for d in days])
-    ahead = practice.closures_ahead(clock.today(), days=21)
-    if ahead:
-        st.caption("Closed: " + plain("; ".join(f"{d:%a} {d.day} {d:%b}: {why}" for d, why in ahead)))
-    st.caption("Booked patients (demo patient + booked by the assistant)")
-    if not booked:
-        st.markdown("–")
-    for b in booked:
-        st.markdown("**" + plain(short_when(b["start"])) + "**  \n" + plain(f"{b['service'] or ''} · {b['clinician']}")
-                    + "  \n" + plain(b["patient"]))
+    for c in view["clinicians"]:
+        line = ("Next free:  \n" + plain(diary.next_free_text(c["next"])) if c["status"] == "free"
+                else plain(STATUS_TEXT[c["status"]]))
+        st.markdown(f"**{plain(c['name'])}** · {plain(c['role'])}  \n" + line)
+    if view["closed"]:
+        st.caption("Closed: " + plain(" · ".join(f"{diary.day_label(d)} ({why})" for d, why in view["closed"])))
+    st.markdown("**Booked**")
+    if not view["booked"]:
+        st.caption("Nothing booked yet.")
+    new_ids = ss.get("highlight", {})
+    for b in view["booked"]:
+        tag = new_ids.get(b["id"])
+        key = f"booked_new_{b['id']}_{ss.get('turns', 0)}" if tag else f"booked_{b['id']}"
+        with st.container(key=key):
+            st.markdown(("🆕 **Just booked**  \n" if tag == "booked" else "🔁 **Just moved**  \n" if tag else "")
+                        + "**" + plain(b["when"]) + "** · " + plain(b["service"] or "Appointment") + "  \n"
+                        + plain(f"{b['clinician']} ({b['role'].capitalize()})") + "  \n"
+                        + "Patient: " + plain(b["patient"]))
+    ss.highlight = {}                     # flash once, on the page right after the booking or move
+    with st.expander("Full week", expanded=False):
+        st.caption("Free = at least one free time that day · Busy = fully booked · Off = not working")
+        st.table([{"Day": w["label"].rsplit(" ", 1)[0], **{short_name(n): ("Closed" if w["closed"] else v) for n, v in w["cells"].items()}}
+                  for w in view["week"]])
     if notes:
-        st.caption("Notes for the reception team")
+        st.markdown("**Notes for the reception team**")
         for n in notes:
             st.markdown("**" + plain(n["created"][11:]) + "** · " + plain(n["summary"]))
+
+
+def just_changed(actions):
+    """{appointment_id: 'booked'|'moved'} for the appointments this turn booked or moved."""
+    out = {}
+    for a in actions or []:
+        aid = (a.get("result") or {}).get("appointment_id") if a.get("ok") else None
+        if aid and a.get("tool") in ("book_appointment", "move_appointment"):
+            out[aid] = "booked" if a["tool"] == "book_appointment" else "moved"
+    return out
 
 
 def calls_view(all_practices):
@@ -499,6 +521,7 @@ def run():
         message = public.RESTING if online and isinstance(e, QuotaError) else str(e)
         done_already = getattr(e, "actions", None)
         if done_already:     # Groq failed after the diary changed: log what happened, then the error
+            ss.highlight = just_changed(done_already)
             log_start(practice)
             calllog.turn(ss.call_id, practice, text, "", done_already, via=via, error=message, stage=stage,
                          path=log_path())
@@ -509,6 +532,7 @@ def run():
     calllog.turn(ss.call_id, practice, text, answer, actions, via=via, ms=ms, path=log_path())
     ss.chat += [("user", text), ("assistant", answer)]
     ss.turns += 1
+    ss.highlight = just_changed(actions)
     if online:
         ss.visit_turns = ss.get("visit_turns", 0) + 1
     ss.speak_now = True

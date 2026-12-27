@@ -694,6 +694,54 @@ check("demo patient renamed to an obviously fake name", K.data["demo_patient"]["
 check("both demo patients have obviously fake names",
       T.data["demo_patient"]["name"] == "Jordan Example" and "John Smith" not in everything)
 
+# ---------- sidebar overview: plain words, no slot counts ----------
+check("next free in plain words", diary.next_free_text([("2026-12-29", "09:00"), ("2026-12-29", "09:30"),
+                                                        ("2026-12-29", "10:00")]) == "Tue 29 Dec, 9:00 · 9:30 · 10:00")
+check("next free across two days", diary.next_free_text([("2026-12-29", "16:30"), ("2026-12-30", "09:00")])
+      == "Tue 29 Dec, 16:30 · Wed 30 Dec, 9:00")
+OV = practices.Practice(json.loads(json.dumps(K.data)), K.source)
+OV.data["clinicians"].append({"name": "Dr Sunday Only", "role": "dentist", "days": ["sun"]})
+OV.db_path = os.path.join(tempfile.mkdtemp(), "ov.db")
+diary.reset(OV, dt.date(2026, 12, 24))
+ov_now = dt.datetime(2026, 12, 24, 11, 50)
+ov = diary.overview(OV, now=ov_now)
+by = {c["name"]: c for c in ov["clinicians"]}
+check("overview: full name and role for each clinician",
+      [(c["name"], c["role"]) for c in ov["clinicians"]][:3]
+      == [("Dr Amira Hassan", "Dentist"), ("Dr Tom Okafor", "Dentist"), ("Priya Nair", "Hygienist")])
+check("overview: the next 3 free times, none in the past",
+      len(by["Dr Amira Hassan"]["next"]) == 3 and all(d + " " + t > "2026-12-24 11:50" for d, t in by["Dr Amira Hassan"]["next"]))
+check("overview: a clinician who isn't working in the coming days says so", by["Dr Sunday Only"]["status"] == "off"
+      and by["Dr Sunday Only"]["next"] == [])
+con = diary.connect(OV)
+with con:
+    con.execute("UPDATE slots SET appointment_id = -1 WHERE clinician_id = 2")
+con.close()
+ov = diary.overview(OV, now=ov_now)
+by = {c["name"]: c for c in ov["clinicians"]}
+check("overview: a fully booked clinician says so", by["Dr Tom Okafor"]["status"] == "full")
+check("overview: closed days with the reason",
+      [(d.isoformat(), why) for d, why in ov["closed"]][:4] == [("2026-12-25", "Christmas Day, bank holiday"),
+                                                                ("2026-12-26", "closed for Christmas"),
+                                                                ("2026-12-28", "Boxing Day (substitute day), bank holiday"),
+                                                                ("2027-01-01", "New Year’s Day, bank holiday")])
+wk = {w["day"]: w for w in ov["week"]}
+check("full week: free / busy / off / closed, no numbers",
+      wk["2026-12-26"]["closed"] and wk["2026-12-29"]["cells"]["Dr Tom Okafor"] == "Busy"
+      and wk["2026-12-29"]["cells"]["Dr Amira Hassan"] == "Free" and wk["2026-12-30"]["cells"]["Priya Nair"] == "Off"
+      and {v for w in ov["week"] for v in w["cells"].values()} <= {"Free", "Busy", "Off"})
+got = diary.book_appointment(OV, "Alex Example", "07700 900555", "Check-up", "Dr Amira Hassan",
+                             by["Dr Amira Hassan"]["next"][0][0], by["Dr Amira Hassan"]["next"][0][1], now=ov_now)
+bk = {b["id"]: b for b in diary.overview(OV, now=ov_now)["booked"]}
+check("booked list: date and time, treatment, clinician and role, patient",
+      got["appointment_id"] in bk and bk[got["appointment_id"]]["patient"] == "Alex Example"
+      and bk[got["appointment_id"]]["service"] == "Check-up" and bk[got["appointment_id"]]["role"] == "dentist"
+      and bk[got["appointment_id"]]["when"].startswith("Thu 24 Dec, "))
+app_src = open(os.path.join(ROOT, "dental", "app.py"), encoding="utf-8").read()
+check("only the static flash CSS is sent as HTML",
+      re.findall(r"st\.markdown\(([^)]*), unsafe_allow_html=True\)", app_src) == ["FLASH_CSS"]
+      and "st.html(" not in app_src)
+
 # ---------- daily quota: stop, don't retry ----------
 qcalls = {"n": 0}
 
@@ -768,7 +816,7 @@ if AppTest:
     check("reset starts a new call in the log", len(calllog.calls()) == 2)
     at.session_state["view"] = "📋 Today's calls"
     at.run()
-    labels = [e.label for e in at.expander]
+    labels = [e.label for e in at.main.expander]
     check("Today's calls view lists each call with its outcome",
           not at.exception and len(labels) == 2 and any("Handed to reception" in x for x in labels)
           and any("Answered" in x for x in labels) and not at.chat_input)
@@ -797,6 +845,27 @@ if AppTest:
           not at.exception and list(table.columns) == ["Practice", "Scenario", "Result", "Reason"]
           and len(table) == 12 and set(table["Result"]) == {"✅ Pass"}
           and set(table["Practice"]) == {"Thistledown Dental Care", "Kettleby Smile Studio"})
+
+    # the sidebar: plain words, and a booking flashes once in the Booked list
+    side = " ".join(m.value for m in at.sidebar.markdown if not m.value.startswith("<style>")).replace("\\", "")
+    check("sidebar: clinicians with role and next free times, no slot counts",
+          "Next free:" in side and "· Dentist" in side and "slots" not in side.lower())
+    at.session_state["view"] = "📞 Call"
+    at.sidebar.button[0].click().run()
+    with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
+            mock.patch.object(groq_http, "_send", lambda url, **kw: fake_model(kw["json"])):
+        for line in ("Hi, I'd like to book a check-up, please.",
+                     "The first one is fine. My name is Alex Example and my number is 07700 900555.",
+                     "Yes, that's right."):
+            at.chat_input[0].set_value(line).run()
+    side = " ".join(m.value for m in at.sidebar.markdown if not m.value.startswith("<style>")).replace("\\", "")
+    check("sidebar: the new booking is highlighted", "Just booked" in side and "Alex Example" in side and not at.exception)
+    at.run()
+    side = " ".join(m.value for m in at.sidebar.markdown if not m.value.startswith("<style>")).replace("\\", "")
+    check("sidebar: the highlight shows once, then it's a normal line", "Just booked" not in side and "Alex Example" in side)
+    check("sidebar: Full week is collapsed", any(e.label == "Full week" and not e.proto.expanded for e in at.sidebar.expander))
+    at.session_state["view"] = "🧪 Checks"
+    at.run()
 
     # pick one scenario on one practice; then "rerun the ones that failed" appears for a failed one
     at.session_state["view"] = "🧪 Checks"
@@ -974,7 +1043,7 @@ if AppTest:
           and len(a.session_state["call_events"]) >= 3)
     a.session_state["view"] = "📋 Today's calls"
     a.run()
-    check("public: Today's calls shows this visitor's call", not a.exception and len(a.expander) >= 1)
+    check("public: Today's calls shows this visitor's call", not a.exception and len(a.main.expander) >= 1)
     b2 = page(ON)
     b2.session_state["view"] = "📋 Today's calls"
     b2.run()

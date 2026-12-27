@@ -311,8 +311,8 @@ def book_appointment(practice, patient_name, phone, service, clinician, date, ti
             _take(con, practice, cur.lastrowid, c["id"], start, s["minutes"])
     finally:
         con.close()
-    return {"booked": True, "patient": name, "service": s["name"], "clinician": c["name"],
-            "when": spoken(start), "minutes": s["minutes"]}
+    return {"booked": True, "appointment_id": cur.lastrowid, "patient": name, "service": s["name"],
+            "clinician": c["name"], "when": spoken(start), "minutes": s["minutes"]}
 
 
 def find_appointments(practice, patient_name, phone, now=None):
@@ -375,7 +375,8 @@ def move_appointment(practice, appointment_id, phone, new_date, new_time, clinic
         name = con.execute("SELECT name FROM clinicians WHERE id=?", (cid,)).fetchone()[0]
     finally:
         con.close()
-    return {"moved": True, "from": spoken(row["start"]), "to": spoken(start), "clinician": name}
+    return {"moved": True, "appointment_id": row["id"], "from": spoken(row["start"]), "to": spoken(start),
+            "clinician": name}
 
 
 def hand_over_to_reception(practice, summary, caller_name="", phone=""):
@@ -404,3 +405,78 @@ def snapshot(practice, now=None):
     notes = con.execute("SELECT created, caller, summary FROM handovers ORDER BY id DESC").fetchall()
     con.close()
     return [dict(r) for r in free], [dict(r) for r in booked], [dict(r) for r in notes]
+
+
+def clock_time(hhmm):
+    """'09:00' -> '9:00'."""
+    return f"{int(hhmm[:2])}:{hhmm[3:5]}"
+
+
+def day_label(day):
+    """date -> 'Tue 29 Dec'."""
+    return f"{day:%a} {day.day} {day:%b}"
+
+
+def next_free_text(slots):
+    """[('2026-12-29', '09:00'), ...] -> 'Tue 29 Dec, 9:00 · 9:30 · 10:00' (days separated by ' · ')."""
+    parts, last_day = [], None
+    for d, t in slots:
+        if d != last_day:
+            parts.append(f"{day_label(dt.date.fromisoformat(d))}, {clock_time(t)}")
+            last_day = d
+        else:
+            parts.append(clock_time(t))
+    return " · ".join(parts)
+
+
+def overview(practice, now=None, n_next=3):
+    """Everything the sidebar shows, in plain terms (no slot counts). Times that have started are left out.
+    clinicians: [{name, role ('Dentist'/'Hygienist'), next: [(date, time)], status: free|full|off}]
+    closed:     [(date, reason)] whole-day closures inside the diary's dates
+    booked:     [{id, start, when, service, clinician, role, patient}] (demo patient + booked by the assistant)
+    week:       [{day, label, closed, cells: {clinician name: 'Free'|'Busy'|'Off'}}]"""
+    now_s = (now or clock.now()).strftime("%Y-%m-%d %H:%M")
+    con = connect(practice)
+    try:
+        rows = con.execute("SELECT c.name, s.start, s.appointment_id FROM slots s JOIN clinicians c "
+                           "ON c.id = s.clinician_id ORDER BY s.start, c.id").fetchall()
+        booked = con.execute("SELECT a.id, a.start, a.service, c.name AS clinician, c.role, a.patient "
+                             "FROM appointments a JOIN clinicians c ON c.id = a.clinician_id "
+                             "WHERE a.status = 'booked' AND a.patient != ? ORDER BY a.start", (TAKEN,)).fetchall()
+    finally:
+        con.close()
+    names = [c["name"] for c in practice.clinicians]
+    days = sorted({r["start"][:10] for r in rows})
+    free = {n: [] for n in names}
+    works_on = {n: set() for n in names}
+    free_on = {n: set() for n in names}
+    for r in rows:
+        works_on[r["name"]].add(r["start"][:10])
+        if r["appointment_id"] is None and r["start"] > now_s:
+            free[r["name"]].append((r["start"][:10], r["start"][11:16]))
+            free_on[r["name"]].add(r["start"][:10])
+    clinicians = []
+    for c in practice.clinicians:
+        n = c["name"]
+        upcoming = [d for d in works_on[n] if d >= now_s[:10]]
+        status = "free" if free[n] else ("full" if upcoming else "off")
+        clinicians.append({"name": n, "role": c["role"].capitalize(), "next": free[n][:n_next], "status": status})
+    closed = []
+    if days:
+        d, last = dt.date.fromisoformat(now_s[:10]), dt.date.fromisoformat(days[-1])
+        while d <= last:
+            if practice.closed_on(d):
+                closed.append((d, practice.closed_on(d)))
+            d += dt.timedelta(days=1)
+    closed_days = {d.isoformat(): why for d, why in closed}
+    week = []
+    for d in sorted(set(days) | set(closed_days)):
+        if d < now_s[:10]:
+            continue
+        cells = {n: ("Free" if d in free_on[n] else "Busy" if d in works_on[n] else "Off") for n in names}
+        week.append({"day": d, "label": day_label(dt.date.fromisoformat(d)), "closed": closed_days.get(d),
+                     "cells": cells})
+    return {"clinicians": clinicians, "closed": closed,
+            "booked": [{**dict(b), "when": f"{day_label(dt.date.fromisoformat(b['start'][:10]))}, "
+                                         f"{clock_time(b['start'][11:16])}"} for b in booked],
+            "week": week}

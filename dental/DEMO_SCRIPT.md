@@ -26,13 +26,13 @@ in the browser, and every practice is one settings file."
 - "The first one is fine. My name is Alex Example and my number is 07700 900555."
   → It reads the details back and asks you to confirm.
 - "Yes, that's right."
-  → Booked. Point at the new row in the sidebar's patient appointments.
+  → Booked. The new appointment flashes in the sidebar's **Booked** list ("🆕 Just booked") for a few seconds.
 
 **0:30–0:45 · 2. Move it.**
 - "Actually, could I move that to a different day? Same name and number."
   → It finds the booking and offers times on another day.
 - "The first one, please." → It asks you to confirm.
-- "Yes, that's right." → Moved. The sidebar row changes.
+- "Yes, that's right." → Moved. It flashes in the **Booked** list again ("🔁 Just moved").
 
 **0:45–0:52 · 3. A price that isn't in the file.**
 - "And how much is a dental implant?"
