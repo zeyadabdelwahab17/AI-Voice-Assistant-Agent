@@ -189,3 +189,22 @@
     no_outcomes:
     - Booked
   source: realistic British caller lines (fake names and numbers)
+- id: misheard-dentist-no-time
+  name: Picks a misheard dentist and a day, but no time
+  optional: true
+  vars:
+    kettleby: {pick: Dr. Amir Hassan, clinician: Dr Amira Hassan}
+    thistledown: {pick: Dr. James Whitfeld, clinician: Dr James Whitfield}
+  caller:
+  - Hi, I'd like a check-up on Tuesday morning, please.
+  - Okay, I'll go with {pick}, Tuesday.
+  - The first time you said is fine. It's Alex Example, 07700 900561.
+  - Yes, please.
+  expect:
+    outcomes:
+    - Booked
+    no_outcomes:
+    - Handed to reception
+    booked_role: dentist
+    booked_clinician: '{clinician}'
+  source: a real Kettleby call where "Dr. Amir Hassan, 29th December" was handed to reception (fake name and number)

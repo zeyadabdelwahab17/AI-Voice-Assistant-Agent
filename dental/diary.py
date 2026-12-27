@@ -4,6 +4,7 @@ Every rule (slot exists, is free, fits the service length, caller owns the booki
 in Python, so the LLM can only ask for things; it can never write the diary directly.
 """
 import datetime as dt
+import difflib
 import os
 import random
 import re
@@ -196,10 +197,35 @@ def _service(practice, name):
     return s
 
 
+_TITLE = re.compile(r"\b(dr|doctor|mr|mrs|ms|miss|mx)\b\.?", re.I)
+
+
+def _words(text):
+    return re.findall(r"[a-z]+", _TITLE.sub(" ", str(text or "").lower()))
+
+
+def _close(a, b):
+    """Same word, or nearly (speech recognition: 'Jayne' for 'Jane', 'Morten' for 'Morton')."""
+    return a == b or (len(a) >= 4 and len(b) >= 4 and difflib.SequenceMatcher(None, a, b).ratio() >= 0.8)
+
+
+def match_clinician(names, text):
+    """The one clinician `text` names, matched loosely: full, partial or misheard ('Jayne Morten',
+    'Dr Morton', 'Jane' -> 'Dr Jane Morton'). None if no name, or two fit equally well."""
+    said = _words(text)
+    scores = {n: sum(any(_close(w, x) for x in said) for w in _words(n)) for n in names}
+    best = max(scores.values(), default=0)
+    top = [n for n, sc in scores.items() if sc == best]
+    return top[0] if best and len(top) == 1 else None
+
+
 def _clinician(con, name, role=None):
-    q = re.sub(r"\b(dr|doctor|mr|mrs|ms|miss)\b\.?", "", str(name or "").lower()).strip()
+    q = _TITLE.sub("", str(name or "").lower()).strip()
     rows = con.execute("SELECT * FROM clinicians ORDER BY id").fetchall()
-    hits = [r for r in rows if q and (q in r["name"].lower() or q == r["role"])]
+    hits = [r for r in rows if q and q == r["role"]]
+    if not hits:
+        found = match_clinician([r["name"] for r in rows], name)
+        hits = [r for r in rows if r["name"] == found]
     if len(hits) != 1:
         raise DiaryError(f"Unknown clinician '{name}'. The clinicians are: "
                          f"{', '.join(r['name'] + ' (' + r['role'] + ')' for r in rows)}.")

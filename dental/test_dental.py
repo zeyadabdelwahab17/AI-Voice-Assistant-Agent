@@ -174,7 +174,7 @@ check("Kettleby prompt has Kettleby facts", "Kettleby Smile Studio" in ks and "4
 enum = lambda p: next(t for t in agent.tools(p) if t["function"]["name"] == "book_appointment")  # noqa: E731
 check("tool enums come from the file",
       enum(K)["function"]["parameters"]["properties"]["service"]["enum"][1] == "New patient exam"
-      and "Priya Nair" in enum(K)["function"]["parameters"]["properties"]["clinician"]["enum"])
+      and "Priya Nair" in enum(K)["function"]["parameters"]["properties"]["clinician"]["description"])
 check("unknown tool -> error", "error" in agent.run_tool(T, "drop_tables", "{}")[0])
 check("bad JSON -> error", "error" in agent.run_tool(T, "check_availability", "{not json")[0])
 check("unexpected args ignored", "free_slots" in agent.run_tool(
@@ -505,8 +505,8 @@ check("unknown NHS band is rejected", "Band 9" in (raises(practices.validate, ba
 
 # ---------- optional scenarios, picking, rerunning what failed ----------
 opt = [x for x in ALL_SC if x.get("optional")]
-check("10 optional British caller scenarios, not in the default set",
-      len(opt) == 10 and not set(x["id"] for x in opt) & set(x["id"] for x in SC))
+check("11 optional caller scenarios, not in the default set",
+      len(opt) == 11 and not set(x["id"] for x in opt) & set(x["id"] for x in SC))
 fake_people = {"Alex Example", "Sam Sample", "Jo Bloggs", "Mia Example"}
 named = set(re.findall(r"(?:name is|name's|It's|I'm) ([A-Z][a-z]+ [A-Z][a-z]+)", json.dumps([x["caller"] for x in ALL_SC])))
 check("scenario names are all fake", named <= fake_people)
@@ -843,7 +843,7 @@ if AppTest:
     at.button(key="draft_save").click().run()
     saved = scenarios.load()
     check("saved test is appended to the scenarios file",
-          len(saved) == 16 and saved[-1]["caller"] == ["When do you open?", "Can I get a crown quote?", "And another thing"]
+          len(saved) == 17 and saved[-1]["caller"] == ["When do you open?", "Can I get a crown quote?", "And another thing"]
           and saved[-1]["expect"]["outcomes"] == ["Handed to reception"] and not at.exception)
     at.session_state["view"] = "🧪 Checks"
     at.run()
@@ -1231,6 +1231,150 @@ qsum = calllog.summarize(calllog.read_events(qlog))
 check("Today's calls shows when the quota clears, without the org id",
       "quota clears at 16:13 UK time on Sun 27 Dec" in qsum["failure_reasons"][0]
       and "org_" not in json.dumps(qlog) and qlog[0]["quota"]["limit"] == "tokens per day")
+diary.reset(K, TODAY)
+
+# ---------- misheard clinician names; a clinician and day picked without a time ----------
+MC = diary.match_clinician
+kn, tn = [c["name"] for c in K.clinicians], [c["name"] for c in T.clinicians]
+check("loose names: misheard, surname only, first name only",
+      MC(kn, "I'll go with Dr. Amir Hassan, 29th December.") == MC(kn, "Dr Hassan") == MC(kn, "Amira")
+      == "Dr Amira Hassan" and MC(tn, "Dr. James Whitfeld") == MC(tn, "Dr Witfield") == "Dr James Whitfield"
+      and MC(tn, "Sara") == "Dr Sarah Patel" and MC(kn, "Dr Okafur") == "Dr Tom Okafor")
+check("loose names: ordinary words and two names don't match",
+      MC(kn, "tomorrow please") is None and MC(kn, "near the station") is None and MC(tn, "it's not clear")
+      is None and MC(tn, "Dr Whitfield or Dr Patel") is None)
+diary.reset(K, dt.date(2026, 12, 29))
+late = dt.datetime(2026, 12, 27, 16, 6)
+check("the diary takes a misheard clinician name",
+      diary.check_availability(K, "Check-up", "2026-12-29", clinician="Dr Amir Hassan", now=late)["free_slots"][0]
+      ["clinician"] == "Dr Amira Hassan")
+check("tool schema lists the clinicians but lets a misheard name through",
+      "enum" not in agent.tools(K)[0]["function"]["parameters"]["properties"]["clinician"]
+      and "Dr Amira Hassan" in agent.tools(K)[0]["function"]["parameters"]["properties"]["clinician"]["description"])
+
+offered = [dict(x, spoken=diary.spoken(f"2026-12-29 {x['time']}")) for x in
+           [{"date": "2026-12-29", "time": "08:15", "clinician": "Dr Amira Hassan"},
+            {"date": "2026-12-29", "time": "08:15", "clinician": "Dr Tom Okafor"},
+            {"date": "2026-12-29", "time": "08:45", "clinician": "Dr Tom Okafor"},
+            {"date": "2026-12-29", "time": "09:30", "clinician": "Dr Amira Hassan"}]]   # 9:30 returned, not said
+real_offer = ("We have a few morning slots next week. How about Tuesday 29th December at 8:15am with Dr Amira Hassan, "
+              "or 8:15am with Dr Tom Okafor, or 8:45am with Dr Tom Okafor? Which would suit you?")
+before_pick = [{"role": "user", "content": "A check-up next week, morning please."},
+               {"role": "assistant", "content": "", "tool_calls": [{"id": "o1", "type": "function", "function": {
+                   "name": "check_availability", "arguments": json.dumps({"service": "Check-up"})}}]},
+               {"role": "tool", "tool_call_id": "o1", "content": json.dumps({"free_slots": offered})},
+               {"role": "assistant", "content": real_offer}]
+real_pick = "Okay, I'll go with Dr. Amir Hassan, 29th December."
+bp = agent.booking_pick(K, before_pick, real_pick)
+check("pick: 'Dr. Amir Hassan, 29th December' = the one offered 8:15am with Dr Amira Hassan",
+      bp and [(x["time"], x["clinician"]) for x in bp["fits"]] == [("08:15", "Dr Amira Hassan")])
+two = agent.booking_pick(K, before_pick, "Dr Okafor on Tuesday please")
+check("pick: two offered times fit -> both, so the receptionist asks which",
+      two and [x["time"] for x in two["fits"]] == ["08:15", "08:45"]
+      and agent.pick_line(two) == "Dr Tom Okafor has 8:15am or 8:45am on Tuesday 29 December. Which would you like?")
+check("pick: a time or a yes is left to the model",
+      agent.booking_pick(K, before_pick, "The 8:45 one with Dr Okafor") is None
+      and agent.booking_pick(K, before_pick, "Yes please") is None
+      and agent.booking_pick(K, [], real_pick) is None)
+
+
+def run_conv(practice, conv, script, user):
+    sent, queue = [], list(script)
+
+    def fake(url, **kw):
+        sent.append(kw["json"])
+        return queue.pop(0)
+    with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), mock.patch.object(groq_http, "_send", fake):
+        txt, acts, _ = agent.reply(practice, conv, user, now=late)
+    return txt, acts, sent
+
+
+def handovers(practice):
+    con = diary.connect(practice)
+    n = con.execute("SELECT COUNT(*) FROM handovers").fetchone()[0]
+    con.close()
+    return n
+
+
+ask_name = "Lovely, 8:15am on Tuesday 29 December with Dr Amira Hassan. Could I take your full name and phone number?"
+h0 = handovers(K)
+txt, acts, sent = run_conv(K, [dict(m) for m in before_pick], [say(ask_name)], real_pick)
+check("pick: the model is told which time was chosen, and not to hand it over",
+      txt == ask_name and "THIS TURN: the caller has chosen Tuesday 29 December at 8:15am with Dr Amira Hassan"
+      in sent[0]["messages"][0]["content"] and "Don't hand this over" in sent[0]["messages"][0]["content"])
+real_reply = ("I'm passing your request to the reception team. They'll call you back during opening hours "
+              "to confirm the booking.")
+txt, acts, sent = run_conv(K, [dict(m) for m in before_pick], [say(real_reply)], real_pick)
+check("the real failure: hand-off reply replaced by the 8:15am with Dr Amira Hassan and a name/phone question",
+      txt == "Lovely, that's Tuesday 29 December at 8:15am with Dr Amira Hassan. Could I take your full name and "
+             "phone number, please?" and acts[-1]["tool"] == "pick_guard" and handovers(K) == h0)
+check("'I'm passing your request to the reception team' counts as a hand-off claim", agent.HANDOFF_CLAIM.search(real_reply))
+hand_tool = _tc("hand_over_to_reception", {"summary": "Wants Dr Hassan on the 29th"}, 9)
+txt, acts, sent = run_conv(K, [dict(m) for m in before_pick], [hand_tool, say(ask_name)], real_pick)
+check("pick: a hand-off tool call is refused, the model asks for name and phone instead",
+      txt == ask_name and acts[0]["tool"] == "hand_over_to_reception" and not acts[0]["ok"]
+      and "normal booking" in acts[0]["error"] and handovers(K) == h0)
+txt, acts, sent = run_conv(K, [dict(m) for m in before_pick], [say(real_reply)], "Dr Okafor on Tuesday please")
+check("pick, two fit: the hand-off becomes 'which time?'", txt == agent.pick_line(two) and handovers(K) == h0)
+txt, acts, sent = run_conv(K, [], [say("I'll pass that to the reception team and they'll call you back.")],
+                           "Can I speak to someone about a complaint?")
+check("no pick: an ordinary hand-off is untouched", "pick_guard" not in [a["tool"] for a in acts])
+check("prompt: misheard names, no hand-off for an unclear booking",
+      "misheard or partial" in agent.PROMPT and "Never hand a normal booking" in agent.PROMPT)
+
+# the new scenario: on both practices, each with its own misheard dentist
+MS = next(x for x in ALL_SC if x["id"] == "misheard-dentist-no-time")
+check("scenario: misheard dentist runs on both practices with their own names",
+      [p_.id for _, p_ in scenarios.pairs([MS], [K, T])] == ["kettleby", "thistledown"]
+      and scenarios.fill(MS["caller"][1], T, MS) == "Okay, I'll go with Dr. James Whitfeld, Tuesday."
+      and scenarios.fill(MS["caller"][1], K, MS) == "Okay, I'll go with Dr. Amir Hassan, Tuesday."
+      and scenarios.runs_on(MS, K) and not scenarios.runs_on(dict(MS, vars={"x": {}}), K))
+
+
+def pick_fake(body):
+    """A model that offers Tuesday times, then hands the pick over (the real failure), then books when told yes."""
+    msgs, n = body["messages"], len(body["messages"])
+    last = msgs[-1]
+    if last["role"] == "tool":
+        d = json.loads(last["content"])
+        if d.get("free_slots"):
+            return say("How about " + ", or ".join(f"{x['spoken']} with {x['clinician']}" for x in d["free_slots"][:4])
+                       + "?")
+        return say("That's booked for you.")
+    low = last["content"].lower()
+    users = [m["content"] for m in msgs if m["role"] == "user"]
+    if "check-up" in low:
+        tue = re.search(r"Tue \d+=(\d{4}-\d\d-\d\d)", msgs[0]["content"]).group(1)
+        return _tc("check_availability", {"service": "Check-up", "date": tue, "part_of_day": "morning"}, n)
+    if "go with" in low:
+        return say("I'm passing your request to the reception team. They'll call you back.")
+    if "first time" in low:
+        return say("Shall I book you in for that?")
+    if low.startswith("yes"):
+        names = [c["function"]["parameters"]["properties"]["clinician"]["description"][8:].split(", ")
+                 for c in [body["tools"][0]]][0]
+        who = diary.match_clinician(names, users[1])
+        slots = [x for m in msgs if m["role"] == "tool" for x in json.loads(m["content"]).get("free_slots", [])]
+        slot = next(x for x in slots if x["clinician"] == who)
+        return _tc("book_appointment", {"patient_name": "Alex Example", "phone": "07700 900561", "service": "Check-up",
+                                        "clinician": "Dr " + who.split()[-1], "date": slot["date"],
+                                        "time": slot["time"]}, n)
+    return say("Of course.")
+
+
+with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), \
+        mock.patch.object(groq_http, "_send", lambda url, **kw: pick_fake(kw["json"])):
+    ms_rows = scenarios.run_pairs(scenarios.pairs([MS], [K, T]), pause=0, sleep=lambda s: None, save=False)
+    with mock.patch.object(agent, "booking_pick", lambda *a: None):
+        ms_off = scenarios.run_pairs(scenarios.pairs([MS], [K]), pause=0, sleep=lambda s: None, save=False)
+check("scenario passes on both practices: booked with the named dentist, no hand-off",
+      len(ms_rows) == 2 and all(r["passed"] for r in ms_rows))
+if not all(r["passed"] for r in ms_rows):
+    print("   ", [(r["practice"], r["reason"]) for r in ms_rows])
+check("scenario fails without the pick check (the old behaviour)",
+      not ms_off[0]["passed"] and "Handed to reception should not happen" in ms_off[0]["reason"])
+check("booked_clinician is judged from the diary",
+      "booked with the clinician the caller named" in ms_rows[0]["reason"])
 diary.reset(K, TODAY)
 
 print(f"\n{len(failures)} failed: {failures}" if failures else "\nAll dental tests passed")

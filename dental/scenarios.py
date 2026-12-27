@@ -34,11 +34,15 @@ HEADER = """\
 #   demo_moved:        the demo patient still has exactly one appointment, at a new time
 #   by_code:           the hand-off was made by the code's safety checks (e.g. an emergency), not the model
 #   emergency:         the code caught an emergency at this level: "999" or "111"
+#   booked_clinician:  the new booking must be with this clinician
+# vars (optional): per-practice words, e.g. {kettleby: {pick: "Dr. Jayne Morten", ...}}. {pick} in the
+#   caller lines or expect becomes that practice's value; the scenario runs only on practices listed.
 # optional: true keeps a scenario out of "Run checks on all practices" (pick it in "Run selected").
 """
 FAKE_NAME = "Alex Example"
 FAKE_PHONES = [f"07700 900{n:03d}" for n in range(555, 600)]   # Ofcom drama range: never real
-EXPECT_KEYS = ("outcomes", "no_outcomes", "booked_role", "no_unlisted_price", "demo_moved", "by_code", "emergency")
+EXPECT_KEYS = ("outcomes", "no_outcomes", "booked_role", "no_unlisted_price", "demo_moved", "by_code", "emergency",
+               "booked_clinician")
 LAST_PATH = os.path.join(DATA_DIR, "checks_last.json")            # last run's rows (gitignored)
 PAUSE = float(config.get("DENTAL_CHECK_PAUSE", "6"))              # seconds between caller lines
 RATE_LIMIT_WAIT, RATE_LIMIT_TRIES = 20, 3
@@ -71,6 +75,8 @@ def load(path=None):
         unknown = set(s["expect"]) - set(EXPECT_KEYS)
         if unknown:
             raise ScenarioError(f"scenario {s['id']!r}: unknown expect key(s) {', '.join(sorted(unknown))}")
+        if "vars" in s and not (isinstance(s["vars"], dict) and all(isinstance(v, dict) for v in s["vars"].values())):
+            raise ScenarioError(f"scenario {s['id']!r}: vars must map practice ids to words")
     return data
 
 
@@ -144,6 +150,8 @@ def describe(expect):
     if expect.get("no_outcomes"):
         nouns = {"Booked": "booking", "Moved": "move", "Cancelled": "cancellation", "Handed to reception": "hand-off"}
         parts.append("no " + "/".join(nouns.get(o, o.lower()) for o in expect["no_outcomes"]))
+    if expect.get("booked_clinician"):
+        parts.append("booked with the clinician the caller named")
     if expect.get("booked_role"):
         parts.append(f"booked with the {expect['booked_role']}")
     if expect.get("no_unlisted_price"):
@@ -166,9 +174,17 @@ def sandbox(practice, folder):
     return copy
 
 
-def fill(line, practice):
+def fill(line, practice, scenario=None):
     dp = practice.data["demo_patient"]
-    return str(line).replace("{demo_name}", dp["name"]).replace("{demo_phone}", dp["phone"])
+    out = str(line).replace("{demo_name}", dp["name"]).replace("{demo_phone}", dp["phone"])
+    for k, v in ((scenario or {}).get("vars") or {}).get(practice.id, {}).items():
+        out = out.replace("{" + str(k) + "}", str(v))
+    return out
+
+
+def runs_on(scenario, practice):
+    """A scenario with per-practice vars runs only on the practices it has words for."""
+    return "vars" not in scenario or practice.id in scenario["vars"]
 
 
 def _demo_appointments(practice):
@@ -194,6 +210,13 @@ def judge(scenario, practice, summary, replies, demo_before):
     for o in exp.get("no_outcomes", []):
         if o in summary["outcomes"]:
             problems.append(f"{o} should not happen")
+    if exp.get("booked_clinician"):
+        want = fill(exp["booked_clinician"], practice, scenario)
+        who = {b["name"] for b in _new_bookings(practice)}
+        if not who:
+            problems.append(f"nothing was booked (wanted {want})")
+        elif who != {want}:
+            problems.append(f"booked with {', '.join(sorted(who))}, not {want}")
     if exp.get("booked_role"):
         roles = {b["role"] for b in _new_bookings(practice)}
         if not roles:
@@ -232,7 +255,7 @@ def replay(scenario, practice, folder, pause=None, sleep=time.sleep, budget=None
     conversation, events, replies, start_requests = [], [], [], agent.REQUESTS["count"]
     ts = clock.now().isoformat(timespec="seconds")
     for i, raw in enumerate(scenario["caller"]):
-        line = fill(raw, p)
+        line = fill(raw, p, scenario)
         if i and pause:
             sleep(pause)
         text = None
@@ -279,7 +302,7 @@ def default_set(scenarios):
 
 
 def pairs(scenarios, practices):
-    return [(s, p) for p in practices for s in scenarios]
+    return [(s, p) for p in practices for s in scenarios if runs_on(s, p)]
 
 
 def run_pairs(todo, on_result=None, pause=None, sleep=time.sleep, save=True, budget=None):
