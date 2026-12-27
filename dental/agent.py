@@ -7,6 +7,7 @@ itself; it calls tools, and dental/diary.py checks every request.
 import datetime as dt
 import json
 import logging
+import math
 import re
 import time
 
@@ -40,6 +41,15 @@ DONE_CLAIM = {
                                      r"|\b(is|has been|have been|is now) cancell?ed\b", re.I),
     None: re.compile(r"\b(has been|have been|is now) confirmed\b|\ball (set|booked)\b", re.I),
 }
+# A reply saying nothing is free (checked against what check_availability really returned this turn)
+NO_FREE_CLAIM = re.compile(
+    r"\b(no|not any|don'?t have any|haven'?t got any|aren'?t any|isn'?t any|nothing)\b[^.?!]{0,40}"
+    r"\b(free|available|availability|slots?|appointments?|openings?|spaces?)\b|\bfully booked\b", re.I)
+TIME_SAID = re.compile(r"\b\d{1,2}([:.]\d{2})?\s*(am|pm)\b|\b\d{1,2}:\d{2}\b|\bhalf past\b|\bquarter (past|to)\b"
+                       r"|\bo'?clock\b|\bnoon\b", re.I)
+NO_FREE_NOTE = ("Your last reply said nothing is free, but check_availability did return free times this turn: "
+                "{times}. Rewrite it in 1-2 short sentences offering two of those times (say if they're on a "
+                "different day from the one asked for). Don't call any tool.")
 # A reply that promises a hand-off. If no hand-off happened, the code makes one (see reply()).
 HANDOFF_CLAIM = re.compile(
     r"\b(hand(ing)?|pass(ing)?|put(ting)?) (this|that|it|you|your (request|details|question|message)) "
@@ -206,7 +216,51 @@ QUOTA_LINE = "The free demo has used today's Groq quota. Please try again tomorr
 
 
 class QuotaError(LLMError):
-    """Groq's daily free quota is used up (a 429 that won't clear within a minute): don't retry."""
+    """Groq's daily free quota is used up (a 429 that won't clear within a minute): don't retry.
+    .quota: what Groq said about when it clears (see quota_info), or None (e.g. the public-mode cap)."""
+
+    def __init__(self, message, quota=None):
+        super().__init__(message)
+        self.quota = quota
+
+
+_DUR = re.compile(r"(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m(?!s))?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?$")
+
+
+def _seconds(value):
+    """Groq's reset values ("7m12.5s", "2h3m", "59.9s", "120") -> seconds, or None."""
+    v = str(value or "").strip().lower().rstrip(".")
+    if not v:
+        return None
+    try:
+        return float(v)
+    except ValueError:
+        pass
+    m = _DUR.match(v)
+    if not m or not any(m.groups()):
+        return None
+    h, mi, se, ms = (float(x) if x else 0.0 for x in m.groups())
+    return h * 3600 + mi * 60 + se + ms / 1000
+
+
+def quota_info(r, now=None):
+    """When Groq says a 429 clears, from its own headers/message (never the raw body: it names the org).
+    {"limit": "requests per day" | "tokens per day" | None, "retry_after_s", "resets_at" (UK time, ISO)}"""
+    try:
+        body = (r.text or "").lower()
+    except Exception:
+        body = ""
+    limit = next((k for k in ("requests per day", "tokens per day", "requests per minute", "tokens per minute")
+                  if k in body), None)
+    headers = getattr(r, "headers", None) or {}
+    said = re.search(r"try again in ([0-9hms.]+)", body)
+    candidates = [said.group(1) if said else None, headers.get("retry-after"),
+                  headers.get("x-ratelimit-reset-tokens" if limit and "tokens" in limit
+                              else "x-ratelimit-reset-requests")]
+    wait = next((x for x in map(_seconds, candidates) if x is not None), None)
+    now = now or clock.now()
+    return {"limit": limit, "retry_after_s": None if wait is None else math.ceil(wait),
+            "resets_at": None if wait is None else (now + dt.timedelta(seconds=wait)).isoformat(timespec="seconds")}
 
 
 def _daily_quota(r):
@@ -250,8 +304,9 @@ def _chat(practice, messages, budget=None):
         except requests.exceptions.RequestException:
             raise LLMError("Sorry, I'm having trouble connecting. Please try again.")
         if r.status_code == 429 and _daily_quota(r):
-            log.warning("Groq daily quota used up; not retrying")
-            raise QuotaError(QUOTA_LINE)
+            info = quota_info(r)
+            log.warning("Groq daily quota used up (%s, clears at %s UK); not retrying", info["limit"], info["resets_at"])
+            raise QuotaError(QUOTA_LINE, info)
         wait = _retry_after(r) if r.status_code == 429 and attempt == 0 else None
         if wait is None:
             break
@@ -282,6 +337,27 @@ def false_claim(text, done):
         if rx.search(text) and (not done if tool is None else tool not in done):
             return True
     return False
+
+
+def offered_slots(actions):
+    """Free times check_availability returned in this turn (on the day asked, or the next free ones)."""
+    out = []
+    for a in actions:
+        if a.get("tool") == "check_availability" and a.get("ok"):
+            r = a.get("result") or {}
+            out += [x for x in (r.get("free_slots") or []) + (r.get("next_free_slots") or []) if x not in out]
+    return out
+
+
+def false_no_free(text, actions):
+    """True if the reply says nothing is free (and offers no time) while this turn's tools found free times."""
+    return bool(NO_FREE_CLAIM.search(text) and not TIME_SAID.search(text) and offered_slots(actions))
+
+
+def offer_line(slots):
+    """A code-built offer of the first two free times, used if the model won't offer them itself."""
+    picks = [f"{x['spoken']} with {x['clinician']}" for x in slots[:2]]
+    return "I do have " + " or ".join(picks) + ". Would either of those suit you?"
 
 
 def _handed_before(conversation):
@@ -352,6 +428,20 @@ def _model_turn(practice, conversation, user_text, new, actions, confirmed, done
                 ok = retry and not again.get("tool_calls") and not false_claim(retry, _writes_done(conversation + new))
                 text = retry if ok else ASK_FIRST_LINE
                 actions.append({"tool": "ask_first_guard", "ok": True, "result": {"rephrased": bool(ok)}})
+            if false_no_free(text, actions):
+                # it said "no free slots" although the diary gave times: ask once to offer them
+                slots = offered_slots(actions)
+                log.warning("Reply said nothing was free but the diary returned %d time(s); asking again", len(slots))
+                times = "; ".join(f"{x['spoken']} with {x['clinician']}" for x in slots[:6])
+                again = _chat(practice, [system_message(practice, now)] + conversation + new
+                              + [{"role": "assistant", "content": text},
+                                 {"role": "system", "content": NO_FREE_NOTE.format(times=times)}], budget)
+                retry = (again.get("content") or "").strip()
+                ok = bool(retry) and not again.get("tool_calls") and not false_no_free(retry, actions) \
+                    and not false_claim(retry, _writes_done(conversation + new))
+                text = retry if ok else offer_line(slots)
+                actions.append({"tool": "no_free_guard", "ok": True,
+                                "result": {"rephrased": ok, "times_found": len(slots)}})
             bad = unknown_prices(practice, text)
             if bad:   # the model quoted an amount that isn't in the practice file: never say it
                 log.warning("Price guard blocked a reply (%d unknown amount(s))", len(bad))

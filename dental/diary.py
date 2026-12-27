@@ -231,18 +231,29 @@ def check_availability(practice, service, date=None, clinician=None, part_of_day
     """Start times where the whole service fits with one clinician of the right role, earliest first."""
     now = now or clock.now()
     s = _service(practice, service)
+    if date and _date(date) < now.date():
+        day, same = _date(date), _same_weekday(practice, _date(date), now)
+        return _next_free(practice, service, clinician, now, limit,
+                          f"{day.isoformat()} has already passed (today is {now:%A} {now.day} {now:%B %Y})."
+                          + (f" The coming {same:%A} is {same.isoformat()}: its free times are in next_free_slots."
+                             if same else ""), after=same, only_day=same, part_of_day=part_of_day)
     if date and practice.closed_on(_date(date)):
         day = _date(date)
         return _next_free(practice, service, clinician, now, limit,
-                          f"The practice is closed on {day:%A} {day.day} {day:%B}: {practice.closed_on(day)}.")
+                          f"The practice is closed on {day:%A} {day.day} {day:%B}: {practice.closed_on(day)}.",
+                          after=day)
     con = connect(practice)
     try:
         lo, hi = diary_range(con)
         if date:
             d = _date(date).isoformat()
             if not lo <= d <= hi:
+                same = _same_weekday(practice, _date(date), now)
                 return _next_free(practice, service, clinician, now, limit,
-                                  f"The diary is only open from {lo} to {hi}.")
+                                  f"The diary is only open from {lo} to {hi}."
+                                  + (f" The coming {same:%A} is {same.isoformat()}: its free times are in "
+                                     "next_free_slots." if same else ""), after=same, only_day=same,
+                                  part_of_day=part_of_day)
         cids = ([_clinician(con, clinician, s["role"])["id"]] if clinician else
                 [r["id"] for r in con.execute("SELECT id FROM clinicians WHERE role=?", (s["role"],))])
         names = {r["id"]: r["name"] for r in con.execute("SELECT id, name FROM clinicians")}
@@ -269,14 +280,50 @@ def check_availability(practice, service, date=None, clinician=None, part_of_day
             break
     if not picked:
         if date or part_of_day in ("morning", "afternoon"):
-            return _next_free(practice, service, clinician, now, limit, "Nothing is free then.")
+            return _next_free(practice, service, clinician, now, limit, "Nothing is free then.",
+                              after=_date(date) if date else None)
         return {"service": s["name"], "free_slots": [], "note": "No free times match that request."}
     return {"service": s["name"], "minutes": s["minutes"], "free_slots": picked}
 
 
-def _next_free(practice, service, clinician, now, limit, why):
-    """No match for that day/time: say so, and give the next free times instead of a dead end."""
-    nxt = check_availability(practice, service, clinician=clinician, now=now, limit=limit)
+def _open_days(practice, now):
+    """Diary days that still have slots after `now`, in order."""
+    con = connect(practice)
+    try:
+        return [dt.date.fromisoformat(r[0]) for r in con.execute(
+            "SELECT DISTINCT substr(start,1,10) FROM slots WHERE start > ? ORDER BY 1",
+            (now.strftime("%Y-%m-%d %H:%M"),))]
+    finally:
+        con.close()
+
+
+def _same_weekday(practice, day, now):
+    """The first open diary day, from today, with the same weekday as `day` (a misread date), or None."""
+    return next((d for d in _open_days(practice, now) if d.weekday() == day.weekday()), None)
+
+
+def _next_free(practice, service, clinician, now, limit, why, after=None, only_day=None, part_of_day=None):
+    """No match for that day/time: say so, and give the next free times instead of a dead end.
+    after: start looking on this day (the caller asked about it), not today; falls back to the earliest.
+    only_day: the free times on just this day (a misread date mapped to the coming same weekday)."""
+    nxt = {"free_slots": []}
+    if only_day:
+        nxt = check_availability(practice, service, only_day.isoformat(), clinician=clinician, now=now, limit=limit,
+                                 part_of_day=part_of_day)
+        nxt.setdefault("free_slots", [])
+        if not nxt["free_slots"] and part_of_day:
+            nxt = check_availability(practice, service, only_day.isoformat(), clinician=clinician, now=now,
+                                     limit=limit)
+            nxt.setdefault("free_slots", [])
+    if not nxt["free_slots"] and after:
+        for d in _open_days(practice, now):
+            if d > after:
+                nxt = check_availability(practice, service, d.isoformat(), clinician=clinician, now=now, limit=limit)
+                nxt.setdefault("free_slots", [])
+                if nxt["free_slots"]:
+                    break
+    if not nxt["free_slots"]:
+        nxt = check_availability(practice, service, clinician=clinician, now=now, limit=limit)
     return {"service": nxt.get("service"), "free_slots": [], "next_free_slots": nxt["free_slots"],
             "note": why + (" The next free times are in next_free_slots: offer those." if nxt["free_slots"]
                            else " There are no free times for this service in the diary.")}

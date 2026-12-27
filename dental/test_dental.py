@@ -349,6 +349,13 @@ check("draft: caller words kept, name and number replaced",
       and "Maria" not in json.dumps(d) and "900777" not in json.dumps(d))
 check("draft: expectations from the outcome",
       d["expect"] == {"outcomes": ["Handed to reception"], "no_outcomes": ["Booked"], "no_unlisted_price": True})
+calllog.start("d2", T, "Hello", path=LOG2, now=at9)
+calllog.turn("d2", T, "Book me in please", "Done.", [{"tool": "book_appointment", "ok": True, "result": {"when": "x"}},
+                                                     {"tool": "hand_over_to_reception", "ok": True}],
+             path=LOG2, now=at9)
+d2 = scenarios.draft_from_call([c for c in calllog.calls(day=at9.date(), path=LOG2) if c["call"] == "d2"][0], T)
+check("draft: a call that booked and was handed over doesn't also say 'no booking'",
+      d2["expect"]["outcomes"] == ["Booked", "Handed to reception"] and "no_outcomes" not in d2["expect"])
 
 # replay: good receptionist passes everything on both practices; real diaries untouched
 before = diary.snapshot(T), diary.snapshot(K)
@@ -659,9 +666,9 @@ XM = practices.Practice(K.data, K.source)
 XM.db_path = os.path.join(tempfile.mkdtemp(), "xm.db")
 diary.reset(XM, dt.date(2026, 12, 24))
 r = diary.check_availability(XM, "Check-up", "2026-12-28", now=dt.datetime(2026, 12, 24, 8, 0))
-check("asking for a bank holiday: closed, with the next free times",
+check("asking for a bank holiday: closed, with the next free times after it",
       r["free_slots"] == [] and "closed on Monday 28 December: bank holiday (Boxing Day)." in r["note"]
-      and r["next_free_slots"] and r["next_free_slots"][0]["date"] == "2026-12-24")
+      and r["next_free_slots"] and r["next_free_slots"][0]["date"] == "2026-12-29")
 late = dt.datetime(2026, 12, 24, 11, 50)
 r = diary.check_availability(XM, "Check-up", now=late)
 check("slots already past (UK time) are never offered", all(x["date"] + " " + x["time"] > "2026-12-24 11:50"
@@ -1124,6 +1131,107 @@ if AppTest:
     st_mod.cache_resource.clear()
     for k in ON:
         os.environ.pop(k, None)
+
+# ---------- wrong or closed dates, "no free" claims, quota reset time ----------
+diary.reset(K, dt.date(2026, 12, 29))              # Tue 29, Wed 30, Thu 31 Dec, (Fri 1 Jan closed), Sat 2, Mon 4
+late = dt.datetime(2026, 12, 27, 16, 6)
+CA = diary.check_availability
+thu = CA(K, "Check-up", "2026-12-31", part_of_day="morning", now=late)
+check("Thu 31 Dec morning has free check-ups with both dentists",
+      thu["free_slots"] and all(x["date"] == "2026-12-31" and x["time"] < "12:00" for x in thu["free_slots"])
+      and len({x["clinician"] for x in CA(K, "Check-up", "2026-12-31", part_of_day="morning", now=late,
+                                          limit=20)["free_slots"]}) == 2)
+past = CA(K, "Check-up", "2026-12-24", part_of_day="morning", now=late)      # a misread Thursday (last week)
+check("a past Thursday maps to the coming Thursday's morning",
+      not past["free_slots"] and past["next_free_slots"]
+      and all(x["date"] == "2026-12-31" and x["time"] < "12:00" for x in past["next_free_slots"])
+      and "has already passed" in past["note"] and "The coming Thursday is 2026-12-31" in past["note"])
+wrong_year = CA(K, "Check-up", "2025-12-31", now=late)
+check("a date in the wrong year maps to the coming same weekday",
+      wrong_year["next_free_slots"] and wrong_year["next_free_slots"][0]["date"] == "2026-12-30")
+far = CA(K, "Check-up", "2027-01-07", now=late)                             # a Thursday after the diary ends
+check("a Thursday past the diary maps to the coming Thursday",
+      far["next_free_slots"] and {x["date"] for x in far["next_free_slots"]} == {"2026-12-31"}
+      and "The coming Thursday" in far["note"])
+fri = CA(K, "Check-up", "2027-01-01", now=late)
+check("closed Fri 1 Jan: next free times are after it, not before",
+      fri["next_free_slots"] and all(x["date"] > "2027-01-01" for x in fri["next_free_slots"])
+      and "New Year" in fri["note"])
+con = diary.connect(K)
+con.execute("UPDATE slots SET appointment_id = -1 WHERE start LIKE '2026-12-30%'")
+con.commit()
+con.close()
+full = CA(K, "Check-up", "2026-12-30", now=late)
+check("a full day: next free times are the days after it",
+      full["next_free_slots"] and full["next_free_slots"][0]["date"] == "2026-12-31")
+
+# the reply says nothing is free though the tool found times: asked again once, then a code-made offer
+ask_thu = _tc("check_availability", {"service": "Check-up", "date": "2026-12-24", "part_of_day": "morning"}, 1)
+no_free = "I'm sorry, there are no free morning slots on Thursday."
+offer = "I have 8am or 8:30am on Thursday 31 December. Would either suit?"
+
+
+def run_late(script, user):
+    sent, queue = [], list(script)
+
+    def fake(url, **kw):
+        sent.append(kw["json"])
+        return queue.pop(0)
+    with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), mock.patch.object(groq_http, "_send", fake):
+        txt, acts, _ = agent.reply(K, [], user, now=late)
+    return txt, acts, sent
+
+
+txt, acts, sent = run_late([ask_thu, say(no_free), say(offer)], "Can I move that to Thursday morning?")
+check("'no free slots' while the diary had times: asked again with the times",
+      txt == offer and len(sent) == 3 and "Thursday 31 December at 8:00am" in sent[2]["messages"][-1]["content"]
+      and acts[-1]["tool"] == "no_free_guard" and acts[-1]["result"]["rephrased"])
+txt, acts, sent = run_late([ask_thu, say(no_free), say("Sorry, nothing is available then.")], "Thursday morning?")
+check("'no free' twice: the code offers the times itself",
+      txt.startswith("I do have Thursday 31 December at 8:00am with Dr ") and len(sent) == 3
+      and not acts[-1]["result"]["rephrased"])
+txt, acts, sent = run_late([ask_thu, say("There's nothing free first thing, but I have 9:30am on Thursday.")],
+                           "Thursday morning?")
+check("'nothing free … but I have 9:30am' is left alone", txt.endswith("9:30am on Thursday.") and len(sent) == 2)
+check("'no free' with no availability check this turn is left alone",
+      run_late([say("Sorry, we have no appointments on Christmas Day.")], "Christmas Day?")[0].startswith("Sorry, we"))
+check("'fully booked' counts as a no-free claim",
+      agent.false_no_free("I'm afraid Thursday is fully booked.", [{"tool": "check_availability", "ok": True,
+                                                                     "result": {"free_slots": thu["free_slots"]}}]))
+
+# the call log keeps what was asked and what came back
+logged = calllog.compact([{"tool": "check_availability", "ok": True,
+                           "args": {"service": "Check-up", "date": "2026-12-24", "part_of_day": "morning"},
+                           "result": past}])[0]
+check("call log keeps check_availability's question and answer",
+      logged["asked"] == {"service": "Check-up", "date": "2026-12-24", "part_of_day": "morning"}
+      and logged["found"] == 0 and logged["next_found"] == len(past["next_free_slots"])
+      and logged["first"].startswith("2026-12-31 ") and "has already passed" in logged["note"])
+
+# daily quota: when Groq says it clears goes into the error and the log (never the raw body)
+body = {"error": {"message": "Rate limit reached for model `openai/gpt-oss-20b` in organization `org_SECRET` "
+                             "on tokens per day (TPD): Limit 200000, Used 199500. Please try again in 7m12.5s."}}
+with mock.patch.object(agent.config, "groq_key", lambda: "FAKE"), mock.patch.object(clock, "now", lambda: late), \
+        mock.patch.object(groq_http, "_send", lambda url, **kw: Resp(body, 429, {"retry-after": "433"})):
+    try:
+        agent.reply(K, [], "Hello", now=late)
+        qe = None
+    except agent.QuotaError as e:
+        qe = e
+check("quota error says when Groq's quota clears (UK time)",
+      qe is not None and qe.quota == {"limit": "tokens per day", "retry_after_s": 433,
+                                      "resets_at": "2026-12-27T16:13:12"})
+check("Groq reset values parse", agent._seconds("2h3m") == 7380 and agent._seconds("59.9s.") == 59.9
+      and agent._seconds("120") == 120 and agent._seconds("soon") is None)
+fake_429 = Resp({}, 429, {"retry-after": "3600"})
+check("no message: retry-after gives the time", agent.quota_info(fake_429, now=late)["resets_at"] == "2026-12-27T17:06:00")
+qlog = []
+calllog.error("q1", K, agent.QUOTA_LINE, "assistant", path=qlog, now=late, quota=qe.quota if qe else None)
+qsum = calllog.summarize(calllog.read_events(qlog))
+check("Today's calls shows when the quota clears, without the org id",
+      "quota clears at 16:13 UK time on Sun 27 Dec" in qsum["failure_reasons"][0]
+      and "org_" not in json.dumps(qlog) and qlog[0]["quota"]["limit"] == "tokens per day")
+diary.reset(K, TODAY)
 
 print(f"\n{len(failures)} failed: {failures}" if failures else "\nAll dental tests passed")
 sys.exit(1 if failures else 0)

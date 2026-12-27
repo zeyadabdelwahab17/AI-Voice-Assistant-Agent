@@ -72,6 +72,19 @@ def compact(actions):
             amounts = ", ".join(f"£{x}" if x[:1].isdigit() else x
                                 for x in (a.get("result") or {}).get("blocked_amounts", []))
             item["reason"] = f"Price not in the practice file (blocked: {amounts})"
+        if a.get("tool") == "check_availability":
+            args, r = a.get("args") or {}, a.get("result") or {}
+            item["asked"] = {k: _clip(args[k])[:60] for k in ("service", "date", "part_of_day", "clinician")
+                             if args.get(k)}
+            if a.get("ok"):
+                first = (r.get("free_slots") or r.get("next_free_slots") or [None])[0]
+                item.update(found=len(r.get("free_slots") or []), next_found=len(r.get("next_free_slots") or []))
+                if first:
+                    item["first"] = f"{first.get('date')} {first.get('time')} {first.get('clinician')}"
+                if r.get("note"):
+                    item["note"] = _clip(r["note"])
+        if a.get("tool") == "no_free_guard":
+            item["reason"] = "Reply said nothing was free, but the diary had times"
         if a.get("ok") and a.get("tool") in ("book_appointment", "move_appointment", "cancel_appointment"):
             r = a.get("result") or {}
             item["detail"] = _clip(r.get("when") or r.get("to") or r.get("was") or "")
@@ -91,7 +104,7 @@ def people(actions):
 
 
 def turn(call_id, practice, caller, reply, actions, via="typed", ms=None, path=None, now=None,
-         error=None, stage=None):
+         error=None, stage=None, quota=None):
     """One caller turn. actions: the list agent.reply returned. A turn that failed part-way passes
     error (the user-safe message) + stage, and the actions that already happened before the failure."""
     event = {"call": call_id, "practice": practice.id, "practice_name": practice.name, "kind": "turn",
@@ -99,14 +112,34 @@ def turn(call_id, practice, caller, reply, actions, via="typed", ms=None, path=N
              "people": people(actions), "ms": ms}
     if error:
         event.update(error=_clip(error), stage=stage or "assistant")
+    if quota:
+        event["quota"] = _quota(quota)
     _write(event, path, now)
 
 
-def error(call_id, practice, message, stage, caller=None, via=None, path=None, now=None):
+def _quota(q):
+    """QuotaError.quota -> the safe part kept in the log: which limit, and when Groq said it clears."""
+    return {k: q.get(k) for k in ("limit", "retry_after_s", "resets_at") if q.get(k) is not None}
+
+
+def quota_text(q):
+    """'Groq says its tokens-per-day quota clears at 16:14 UK time on Sun 27 Dec' or ''."""
+    if not q or not q.get("resets_at"):
+        return ""
+    try:
+        at = dt.datetime.fromisoformat(q["resets_at"])
+    except (TypeError, ValueError):
+        return ""
+    what = f" {q['limit'].replace(' ', '-')}" if q.get("limit") else ""
+    return f"Groq says its{what} quota clears at {at:%H:%M} UK time on {at:%a} {at.day} {at:%b}"
+
+
+def error(call_id, practice, message, stage, caller=None, via=None, path=None, now=None, quota=None):
     """A turn that failed. message: the fixed, user-safe text shown to the caller (never a raw exception).
     stage: 'input' (recording/text rejected), 'speech' (Whisper), 'assistant' (LLM), 'limit', 'app'."""
     _write({"call": call_id, "practice": practice.id, "practice_name": practice.name, "kind": "error",
-            "stage": stage, "message": _clip(message), "caller": _clip(caller) if caller else None, "via": via},
+            "stage": stage, "message": _clip(message), "caller": _clip(caller) if caller else None, "via": via,
+            **({"quota": _quota(quota)} if quota else {})},
            path, now)
 
 
@@ -145,7 +178,8 @@ def summarize(events):
             transcript.append(("Caller", e.get("caller", ""), e.get("via")))
             if e.get("error"):
                 transcript.append(("System", e["error"], None))
-                failures.append(f"{STAGE_NAMES.get(e.get('stage'), e.get('stage'))}: {e['error']}")
+                failures.append(f"{STAGE_NAMES.get(e.get('stage'), e.get('stage'))}: {e['error']}"
+                                + (f" ({quota_text(e.get('quota'))})" if quota_text(e.get("quota")) else ""))
             else:
                 transcript.append(("Receptionist", e.get("reply", ""), None))
             for a in e.get("actions") or []:
@@ -164,7 +198,8 @@ def summarize(events):
                 elif not a.get("ok") and a.get("error") and not a["error"].startswith("Not done yet"):
                     issues.append(f"{a.get('tool')}: {a['error']}")
         elif e["kind"] == "error":
-            failures.append(f"{STAGE_NAMES.get(e.get('stage'), e.get('stage'))}: {e.get('message', '')}")
+            failures.append(f"{STAGE_NAMES.get(e.get('stage'), e.get('stage'))}: {e.get('message', '')}"
+                            + (f" ({quota_text(e.get('quota'))})" if quota_text(e.get("quota")) else ""))
             if e.get("caller"):
                 transcript.append(("Caller", e["caller"], e.get("via")))
             transcript.append(("System", e.get("message", ""), None))

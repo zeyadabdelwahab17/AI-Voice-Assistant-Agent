@@ -129,7 +129,8 @@ def draft_from_call(summary, practice, events=()):
     outcomes = [o for o in summary["outcomes"] if o in (calllog.BOOKED, calllog.MOVED, calllog.CANCELLED, calllog.HANDED)]
     expect = {"outcomes": outcomes or [calllog.HANDED]}
     if calllog.HANDED in expect["outcomes"]:
-        expect["no_outcomes"] = [calllog.BOOKED]
+        if calllog.BOOKED not in expect["outcomes"]:      # never "must book" and "must not book" together
+            expect["no_outcomes"] = [calllog.BOOKED]
         expect["no_unlisted_price"] = True
     return {"id": f"from-call-{summary['call']}", "name": f"From a {practice.name} call at {summary['started'][11:16]}",
             "caller": lines, "expect": expect,

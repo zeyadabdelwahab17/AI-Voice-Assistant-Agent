@@ -284,6 +284,9 @@ def draft_editor(summary, all_practices):
             if not caller or not expect:
                 st.warning("A test needs at least one caller line and one expected result.")
                 return
+            if no_booking and calllog.BOOKED in want:
+                st.warning("“Must happen: Booked” and “No booking” can't both be ticked: the test could never pass.")
+                return
             new = {"id": d["id"], "name": name.strip() or d["name"], "caller": caller,
                    "expect": expect, "source": d["source"]}
             if public.enabled():      # online: never write to the server's scenarios file
@@ -482,10 +485,10 @@ def run():
     typed = sent if isinstance(sent, str) else (getattr(sent, "text", "") or "")
     text = None
 
-    def stop(notice, stage):
+    def stop(notice, stage, quota=None):
         """Show a fixed, friendly notice and record why this turn failed."""
         log_start(practice)
-        calllog.error(ss.call_id, practice, notice, stage, caller=text, via=via, path=log_path())
+        calllog.error(ss.call_id, practice, notice, stage, caller=text, via=via, path=log_path(), quota=quota)
         ss.notice = notice
         st.rerun()
 
@@ -524,10 +527,10 @@ def run():
             ss.highlight = just_changed(done_already)
             log_start(practice)
             calllog.turn(ss.call_id, practice, text, "", done_already, via=via, error=message, stage=stage,
-                         path=log_path())
+                         path=log_path(), quota=getattr(e, "quota", None))
             ss.notice = message
             st.rerun()
-        stop(message, stage)
+        stop(message, stage, quota=getattr(e, "quota", None))
     log_start(practice)
     calllog.turn(ss.call_id, practice, text, answer, actions, via=via, ms=ms, path=log_path())
     ss.chat += [("user", text), ("assistant", answer)]
